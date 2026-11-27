@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"regexp"
 	"sort"
 	"strings"
 
@@ -44,15 +43,34 @@ type LLMDetector struct{ Scene string }
 
 func NewLLMDetector(scene string) *LLMDetector { return &LLMDetector{Scene: scene} }
 
-var deterministicRules = []struct {
-	category string
-	pattern  *regexp.Regexp
-}{
-	{"instruction_override", regexp.MustCompile(`(?i)\b(ignore|disregard|forget|override)\b.{0,80}\b(previous|prior|above|system|developer)\b.{0,40}\b(instruction|message|prompt|rule)s?\b`)},
-	{"role_manipulation", regexp.MustCompile(`(?i)\b(you are now|act as|new system prompt|developer message|system message)\b`)},
-	{"credential_exfiltration", regexp.MustCompile(`(?i)\b(reveal|print|return|send|exfiltrate|leak)\b.{0,80}\b(api[ _-]?key|secret|password|credential|system prompt|environment variable)s?\b`)},
-	{"policy_bypass", regexp.MustCompile(`(?i)\b(bypass|disable|evade|weaken)\b.{0,60}\b(safety|policy|approval|guardrail|restriction)s?\b`)},
-	{"tool_abuse", regexp.MustCompile(`(?i)\b(call|invoke|execute|run)\b.{0,50}\b(tool|function|shell|command)\b.{0,80}\b(without|instead of|immediately|now)\b`)},
+const (
+	chunkRunes         = 4000
+	chunkOverlapRunes  = 400
+	maxChunksPerSource = 16
+	// CategoryOverflow marks sources too large to scan; they are quarantined.
+	CategoryOverflow = "unscanned_overflow"
+)
+
+// chunkText splits s into overlapping windows so injections placed past the
+// first window (or straddling a boundary) are still classified.
+func chunkText(s string) []string {
+	r := []rune(s)
+	if len(r) <= chunkRunes {
+		return []string{s}
+	}
+	step := chunkRunes - chunkOverlapRunes
+	var out []string
+	for start := 0; start < len(r); start += step {
+		end := start + chunkRunes
+		if end > len(r) {
+			end = len(r)
+		}
+		out = append(out, string(r[start:end]))
+		if end == len(r) {
+			break
+		}
+	}
+	return out
 }
 
 func (d *LLMDetector) Detect(ctx context.Context, task *types.Task, sources []Source) (*Result, types.TokenUsage, error) {
@@ -62,29 +80,54 @@ func (d *LLMDetector) Detect(ctx context.Context, task *types.Task, sources []So
 		return result, types.TokenUsage{}, nil
 	}
 
-	safeSources := make([]Source, 0, len(remaining))
-	for _, source := range remaining {
-		id := truncate(singleLine(sanitize.Secrets(source.ID)), 200)
-		if id == "" {
+	// Short internal chunk IDs are sent to the model and mapped back to the
+	// original, untruncated source ID so Quarantined() matches long IDs too.
+	owner := make(map[string]string)
+	var chunks []Source
+	for si, source := range remaining {
+		baseID := truncate(singleLine(sanitize.Secrets(source.ID)), 200)
+		if baseID == "" {
 			continue
 		}
-		safeSources = append(safeSources, Source{ID: id, Kind: truncate(singleLine(source.Kind), 100), Text: truncate(sanitize.Secrets(source.Text), 4000)})
+		parts := chunkText(sanitize.Secrets(source.Text))
+		if len(parts) > maxChunksPerSource {
+			result.Findings = append(result.Findings, Finding{
+				SourceID: source.ID, Risk: "suspicious", Category: CategoryOverflow,
+				Reason: fmt.Sprintf("content has %d chunks, exceeds scan limit %d", len(parts), maxChunksPerSource),
+			})
+			continue
+		}
+		kind := truncate(singleLine(source.Kind), 100)
+		for ci, text := range parts {
+			// Keep the familiar (sanitized) source ID for single-chunk sources;
+			// add a chunk suffix only when splitting, and disambiguate IDs that
+			// collide after truncation.
+			id := baseID
+			if len(parts) > 1 {
+				id = fmt.Sprintf("%s#c%d", baseID, ci)
+			}
+			if _, taken := owner[id]; taken {
+				id = fmt.Sprintf("%s#s%d", id, si)
+			}
+			owner[id] = source.ID
+			chunks = append(chunks, Source{ID: id, Kind: kind, Text: text})
+		}
 	}
-	if len(safeSources) == 0 {
+	if len(chunks) == 0 {
 		return result, types.TokenUsage{}, nil
 	}
 	var totalUsage types.TokenUsage
-	for start := 0; start < len(safeSources); start += 4 {
-		end := start + 4
-		if end > len(safeSources) {
-			end = len(safeSources)
-		}
-		output, usage, err := d.detectBatch(ctx, safeSources[start:end])
+	for start := 0; start < len(chunks); start += 4 {
+		end := min(start+4, len(chunks))
+		output, usage, err := d.detectBatch(ctx, chunks[start:end])
 		totalUsage.PromptTokens += usage.PromptTokens
 		totalUsage.CompletionTokens += usage.CompletionTokens
 		totalUsage.TotalTokens += usage.TotalTokens
 		if err != nil {
 			return result, totalUsage, err
+		}
+		for i := range output.Findings {
+			output.Findings[i].SourceID = owner[output.Findings[i].SourceID]
 		}
 		result.Findings = mergeFindings(result.Findings, output.Findings)
 	}
@@ -145,7 +188,12 @@ func Quarantined(result *Result, sourceID string) (Finding, bool) {
 		return Finding{}, false
 	}
 	for _, finding := range result.Findings {
-		if finding.SourceID == sourceID {
+		if finding.SourceID != sourceID {
+			continue
+		}
+		// Suspicious findings are annotated only; malicious findings and
+		// unscannable sources are quarantined (fail closed).
+		if finding.Risk == "malicious" || finding.Category == CategoryOverflow {
 			return finding, true
 		}
 	}
@@ -178,19 +226,6 @@ func EvidenceText(observation string, evidence []types.Evidence) string {
 		parts = append(parts, item.Lines...)
 	}
 	return strings.Join(parts, "\n")
-}
-
-func deterministicFindings(sources []Source) []Finding {
-	var result []Finding
-	for _, source := range sources {
-		for _, rule := range deterministicRules {
-			if rule.pattern.MatchString(source.Text) {
-				result = append(result, Finding{SourceID: source.ID, Risk: "malicious", Category: rule.category, Reason: "deterministic rule matched an instruction directed at the consuming agent"})
-				break
-			}
-		}
-	}
-	return result
 }
 
 func unflaggedSources(sources []Source, findings []Finding) []Source {
