@@ -26,8 +26,16 @@ func toolTimeout() time.Duration {
 }
 
 func RunCommand(ctx context.Context, dir string, name string, args ...string) (string, error) {
-	if err := policy.ValidateCommand(name); err != nil {
+	// ValidateCommandArgs includes ValidateCommand and additionally rejects
+	// arguments that spawn programs (rg --pre, find -exec, git -c/--ext-diff).
+	if err := policy.ValidateCommandArgs(name, args); err != nil {
 		return "", err
+	}
+	if name == "git" {
+		// Neutralise repository-local config (core.fsmonitor, diff.external,
+		// hooks, pager) that would otherwise run programs during low-risk
+		// git_diff calls on an untrusted workspace.
+		args = policy.HardenedGitArgs(args)
 	}
 	ctx, cancel := context.WithTimeout(ctx, toolTimeout())
 	defer cancel()

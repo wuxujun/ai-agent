@@ -62,3 +62,14 @@ func TestInterpreterClassification(t *testing.T) {
 		t.Error("rg is not an interpreter")
 	}
 }
+
+func TestLiteralOperandsAfterDoubleDash(t *testing.T) {
+	for _, c := range [][]string{
+		{"rg", "-n", "--", "--pre", "."},
+		{"git", "diff", "--", "docs/--output.md"},
+	} {
+		if err := ValidateCommandArgs(c[0], c[1:]); err != nil {
+			t.Errorf("operand after -- must be literal %v: %v", c, err)
+		}
+	}
+}

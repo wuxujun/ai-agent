@@ -30,20 +30,31 @@ func ValidateCommandArgs(cmd string, args []string) error {
 	case "git":
 		return validateGitArgs(args)
 	case "find":
-		for _, a := range args {
+		for _, a := range optionArgs(args) {
 			switch a {
 			case "-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls":
 				return fmt.Errorf("find option %s is not allowed", a)
 			}
 		}
 	case "rg":
-		for _, a := range args {
+		for _, a := range optionArgs(args) {
 			if a == "--pre" || a == "--pre-glob" || strings.HasPrefix(a, "--pre=") || strings.HasPrefix(a, "--pre-glob=") {
 				return errors.New("rg --pre/--pre-glob executes external programs and is not allowed")
 			}
 		}
 	}
 	return nil
+}
+
+// optionArgs returns the arguments before the first "--"; everything after it
+// is a literal operand (search text, path) and must not be treated as a flag.
+func optionArgs(args []string) []string {
+	for i, a := range args {
+		if a == "--" {
+			return args[:i]
+		}
+	}
+	return args
 }
 
 func validateGitArgs(args []string) error {
@@ -56,7 +67,7 @@ func validateGitArgs(args []string) error {
 	if !gitReadOnlySubcommands[args[0]] {
 		return fmt.Errorf("git subcommand %q is not allowed", args[0])
 	}
-	for _, a := range args[1:] {
+	for _, a := range optionArgs(args[1:]) {
 		switch {
 		case a == "--no-index":
 			return errors.New("git --no-index is not allowed")
@@ -79,7 +90,6 @@ func HardenedGitArgs(args []string) []string {
 		"-c", "core.pager=cat",
 		"-c", "diff.external=",
 		"-c", "protocol.allow=never",
-		"-c", "safe.directory=/workspace",
 	}
 	if len(args) == 0 {
 		return out
