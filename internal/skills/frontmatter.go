@@ -1,82 +1,82 @@
 package skills
 
-import (
-	"bufio"
-	"strings"
-)
+import "strings"
 
-// frontmatter holds the fields we read from a SKILL.md YAML header. Only a tiny,
-// fixed subset is supported, so we parse it with a minimal hand-written reader
-// rather than pulling in a full YAML dependency. Supported keys:
-//
-//	name:          string (required)
-//	description:   string (required for prompt usefulness)
-//	allowed-tools: comma-separated list, OR a YAML block-list of "- item" lines
+// frontmatter is the supported, deliberately small YAML metadata subset.
+// Descriptions support plain strings and the > and | block scalar forms.
 type frontmatter struct {
 	Name         string
 	Description  string
 	AllowedTools []string
 }
 
-// parseFrontmatter extracts the YAML frontmatter delimited by leading and
-// trailing "---" lines. Returns ok=false when no frontmatter block is present.
-//
-// This intentionally handles only flat "key: value" pairs plus a single
-// block-list for allowed-tools. SKILL.md authors who need richer YAML should
-// keep the frontmatter simple; the body is free-form Markdown.
 func parseFrontmatter(content string) (frontmatter, bool) {
 	block, ok := extractFrontmatterBlock(content)
 	if !ok {
 		return frontmatter{}, false
 	}
-
 	var fm frontmatter
-	sc := bufio.NewScanner(strings.NewReader(block))
-	var (
-		inList   bool
-		listInto *[]string
-	)
-	for sc.Scan() {
-		line := sc.Text()
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" {
+	lines := strings.Split(block, "\n")
+	for i := 0; i < len(lines); i++ {
+		line := strings.TrimSuffix(lines[i], "\r")
+		if strings.TrimSpace(line) == "" || strings.HasPrefix(line, " ") || strings.HasPrefix(line, "\t") {
 			continue
 		}
-
-		// Continuation of a YAML block-list ("  - item").
-		if inList {
-			if strings.HasPrefix(trimmed, "- ") {
-				*listInto = append(*listInto, strings.TrimSpace(strings.TrimPrefix(trimmed, "- ")))
-				continue
-			}
-			inList = false
-			listInto = nil
-		}
-
-		key, val, found := strings.Cut(trimmed, ":")
+		key, val, found := strings.Cut(line, ":")
 		if !found {
-			continue
+			return frontmatter{}, false
 		}
 		key = strings.TrimSpace(key)
 		val = strings.TrimSpace(val)
-		val = strings.Trim(val, `"'`)
-
 		switch key {
 		case "name":
-			fm.Name = val
+			fm.Name = strings.Trim(val, `"'`)
 		case "description":
-			fm.Description = val
-		case "allowed-tools", "allowed_tools":
-			if val == "" {
-				// Block-list form follows on subsequent "- item" lines.
-				inList = true
-				listInto = &fm.AllowedTools
-			} else {
-				// Inline comma-separated form.
-				for _, t := range strings.Split(val, ",") {
-					if t = strings.TrimSpace(t); t != "" {
-						fm.AllowedTools = append(fm.AllowedTools, t)
+			if val == ">" || val == "|" {
+				var parts []string
+				for i+1 < len(lines) {
+					next := strings.TrimSuffix(lines[i+1], "\r")
+					if strings.TrimSpace(next) != "" && !strings.HasPrefix(next, " ") && !strings.HasPrefix(next, "\t") {
+						break
 					}
+					i++
+					parts = append(parts, strings.TrimSpace(next))
+				}
+				if val == ">" {
+					fm.Description = strings.Join(strings.Fields(strings.Join(parts, " ")), " ")
+				} else {
+					fm.Description = strings.Trim(strings.Join(parts, "\n"), "\n")
+				}
+			} else {
+				fm.Description = strings.Trim(val, `"'`)
+			}
+		case "allowed-tools", "allowed_tools":
+			fm.AllowedTools = []string{}
+			if val == "" {
+				for i+1 < len(lines) {
+					next := lines[i+1]
+					trimmed := strings.TrimSpace(next)
+					if trimmed == "" {
+						i++
+						continue
+					}
+					if !strings.HasPrefix(trimmed, "- ") {
+						break
+					}
+					i++
+					item := strings.TrimSpace(strings.TrimPrefix(trimmed, "- "))
+					if item == "" {
+						return frontmatter{}, false
+					}
+					fm.AllowedTools = append(fm.AllowedTools, strings.Trim(item, `"'`))
+				}
+			} else {
+				for _, item := range strings.Split(val, ",") {
+					item = strings.Trim(strings.TrimSpace(item), `"'`)
+					if item == "" {
+						return frontmatter{}, false
+					}
+					fm.AllowedTools = append(fm.AllowedTools, item)
 				}
 			}
 		}
@@ -84,37 +84,40 @@ func parseFrontmatter(content string) (frontmatter, bool) {
 	return fm, true
 }
 
-// stripFrontmatter returns the Markdown body with the leading frontmatter block
-// removed. If there is no frontmatter, the original content is returned intact.
+// splitFrontmatter accepts exact delimiter lines, an optional leading BOM and
+// blank lines. A question mark is ordinary content, never a BOM substitute.
+func splitFrontmatter(content string) (block, body string, ok bool) {
+	s := strings.TrimPrefix(content, "\ufeff")
+	s = strings.TrimLeft(s, "\r\n")
+	first, rest, found := strings.Cut(s, "\n")
+	if !found || strings.TrimSuffix(first, "\r") != "---" {
+		return "", "", false
+	}
+	offset := 0
+	for offset < len(rest) {
+		line, _, hasNewline := strings.Cut(rest[offset:], "\n")
+		if strings.TrimSuffix(line, "\r") == "---" {
+			end := offset + len(line)
+			if hasNewline {
+				end++
+			}
+			return rest[:offset], strings.TrimLeft(rest[end:], "\r\n"), true
+		}
+		if !hasNewline {
+			break
+		}
+		offset += len(line) + 1
+	}
+	return "", "", false
+}
+func extractFrontmatterBlock(content string) (string, bool) {
+	block, _, ok := splitFrontmatter(content)
+	return block, ok
+}
 func stripFrontmatter(content string) string {
-	if _, ok := extractFrontmatterBlock(content); !ok {
+	_, body, ok := splitFrontmatter(content)
+	if !ok {
 		return content
 	}
-	// Drop everything up to and including the closing delimiter.
-	rest := strings.TrimLeft(content, "?") // tolerate BOM
-	rest = strings.TrimLeft(rest, "\r\n")
-	rest = strings.TrimPrefix(rest, "---")
-	if idx := strings.Index(rest, "\n---"); idx >= 0 {
-		body := rest[idx+len("\n---"):]
-		return strings.TrimLeft(body, "\r\n")
-	}
-	return content
-}
-
-// extractFrontmatterBlock returns the inner text between the opening and closing
-// "---" delimiters. The document must begin with "---" (after an optional BOM
-// and blank lines) for a frontmatter block to be recognized.
-func extractFrontmatterBlock(content string) (string, bool) {
-	s := strings.TrimLeft(content, "?")
-	s = strings.TrimLeft(s, "\r\n")
-	if !strings.HasPrefix(s, "---") {
-		return "", false
-	}
-	s = strings.TrimPrefix(s, "---")
-	s = strings.TrimLeft(s, "\r\n")
-	idx := strings.Index(s, "\n---")
-	if idx < 0 {
-		return "", false
-	}
-	return s[:idx], true
+	return body
 }

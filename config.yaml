@@ -651,6 +651,8 @@ skill:
   # Root directory scanned for skills (containing <name>/SKILL.md).
   # Env override: AI_AGENT_SKILL_ROOT
   root: "skills"
+  # Enforce the active skill allowed-tools in single-agent planning; hot-reloadable.
+  # enforce_allowed_tools: true # default; set false to disable
 
 # Web search configuration
 search:

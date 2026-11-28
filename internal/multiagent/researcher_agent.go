@@ -47,6 +47,9 @@ func (r *ResearcherAgent) Research(ctx context.Context, workspace string, step R
 }
 
 func executeResearchStep(ctx context.Context, workspace string, step ResearchStep, roleName string) (*StepEvidence, error) {
+	if step.Action == "use_skill" {
+		return nil, fmt.Errorf("use_skill is not a research action")
+	}
 	log := teamLogger(ctx)
 	taskID := logger.TaskID(ctx)
 	// Validate workspace boundary before any operation.

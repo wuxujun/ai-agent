@@ -5,7 +5,10 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/wuxujun/ai-agent/internal/config"
+	"github.com/wuxujun/ai-agent/internal/skills"
 	"github.com/wuxujun/ai-agent/internal/tools"
+	"github.com/wuxujun/ai-agent/internal/types"
 )
 
 // Validator is the optional contract a tool can implement to participate in
@@ -34,7 +37,17 @@ func (e *ToolArgumentValidationError) Error() string {
 
 func (e *ToolArgumentValidationError) Unwrap() error { return e.Err }
 
-func ValidateDecision(d *PlanDecision) error {
+// An optional task supplies durable skill activation traces. Callers validating
+// schema shape alone may omit it; runtime callers must supply their task.
+func ValidateDecision(d *PlanDecision, tasks ...*types.Task) error {
+	if d == nil {
+		return errors.New("decision is required")
+	}
+	if len(tasks) > 0 && tasks[0] != nil && config.Get().Skill.EnforceAllowedTools {
+		if err := validateSkillActions(d, tasks[0]); err != nil {
+			return err
+		}
+	}
 	if len(d.Actions) == 0 {
 		return errors.New("decision must contain at least one action")
 	}
@@ -101,4 +114,64 @@ func unwrapValidator(tool tools.Tool) (Validator, bool) {
 		}
 	}
 	return nil, false
+}
+
+// ActiveSkill is reconstructed from successful tool traces, never LLM text.
+// Resource reads do not change the active skill. A later load switches skills.
+func ActiveSkill(task *types.Task) (skills.Skill, bool, error) {
+	if task == nil {
+		return skills.Skill{}, false, nil
+	}
+	for i := len(task.Trace) - 1; i >= 0; i-- {
+		tr := task.Trace[i]
+		if tr.Action != "use_skill" || tr.Error != "" || !strings.HasPrefix(tr.Query, "use_skill:") {
+			continue
+		}
+		name := strings.TrimPrefix(tr.Query, "use_skill:")
+		if SkillRegistry == nil {
+			return skills.Skill{}, true, fmt.Errorf("active skill registry unavailable")
+		}
+		s, ok := SkillRegistry.Get(name)
+		if !ok {
+			return skills.Skill{}, true, fmt.Errorf("active skill is unavailable")
+		}
+		return s, true, nil
+	}
+	return skills.Skill{}, false, nil
+}
+func validateSkillActions(d *PlanDecision, task *types.Task) error {
+	s, active, err := ActiveSkill(task)
+	for _, ac := range d.Actions {
+		if ac.Action == "use_skill" && len(d.Actions) > 1 {
+			if resource, _ := ac.Parameters["resource"].(string); resource == "" {
+				return fmt.Errorf("load skill instructions in a separate decision before choosing subsequent actions")
+			}
+		}
+	}
+	if active && err == nil {
+		_, _, err = SkillRegistry.Body(s.Name)
+	}
+	for _, ac := range d.Actions {
+		if ac.Action == "none" || ac.Action == "use_skill" {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		// An omitted allowlist adds no restriction; existing tool policy still applies.
+		if !active || s.AllowedTools == nil {
+			continue
+		}
+		allowed := false
+		for _, name := range s.AllowedTools {
+			if name == ac.Action {
+				allowed = true
+				break
+			}
+		}
+		if !allowed {
+			return fmt.Errorf("action %q is not allowed by active skill %q; select an allowed action", ac.Action, s.Name)
+		}
+	}
+	return nil
 }

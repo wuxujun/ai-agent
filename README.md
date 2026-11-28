@@ -327,7 +327,7 @@ instead of silently falling back to defaults. Runtime dependencies marked
 | `approval` | `ttl_seconds` (default 86400), `retention_days` (default 30); `0` disables the corresponding maintenance action |
 | `search` | `url`, `api_key` (Firecrawl or compatible) |
 | `tool` | `timeout_seconds` |
-| `skill` | `root` (skill discovery directory) |
+| `skill` | `root` (skill discovery directory), `enforce_allowed_tools` (default `true`, hot-reloadable) |
 
 ### Read-only LLM Wiki
 
@@ -963,3 +963,40 @@ compare DAG/Legacy completion, failure, fallback, average latency, and P95.
 Rollback by setting the percentage to 0 and restarting. Already-started tasks
 retain their persisted runtime; new tasks use Legacy. A systemd environment
 example and operating checklist are in `deploy/systemd/README.md`.
+
+### Installed skills
+
+Skills live in `<skill.root>/<directory>/SKILL.md`. For example:
+
+```yaml
+---
+name: code-review
+description: >
+  Review local Go code for bugs and missing error handling.
+allowed-tools: find_files, search_text, read_file, git_diff
+---
+```
+
+In single-agent mode, `use_skill{name}` loads the instructions. With
+`skill.enforce_allowed_tools: true` (the default), subsequent planner decisions
+must use the active skill's `allowed-tools`; `use_skill` and `none` are exempt.
+Loading another skill switches the active allowlist. An omitted allowlist adds
+no restriction; an explicitly empty allowlist denies other tool actions. Workspace
+policy and approvals always apply. Set the option to
+`false` to disable this additional planner restriction.
+
+In multi-agent mode the Coordinator matches the goal against installed names
+and descriptions, loads matching bodies before Plan/Replan, and injects them
+as a separate operator-installed instruction section. `use_skill` is excluded
+from research actions, and skill instructions are excluded from Writer evidence.
+The single-agent allowlist option does not add multi-agent restrictions.
+
+Use `use_skill{name, resource}` to read one listed bundled resource, using its
+relative filename. Reads stay within the skill directory and reject symlinks,
+hidden paths and non-regular files; a resource may contain at most 64KB.
+Skill names must match `^[a-z0-9][a-z0-9-]{0,63}$`; duplicate names keep the first
+directory in sorted order and log a warning. SKILL.md files are limited to
+256KB and instruction bodies to 32KB; oversized bodies fail without truncation.
+Descriptions support `>` and `|` block scalars and are limited to 1024 Unicode
+characters with a load warning on truncation. Resource listings omit hidden
+files, symlinks, directories deeper than two levels, and files after the first 50.

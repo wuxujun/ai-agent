@@ -17,9 +17,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
+	"unicode/utf8"
+
+	"github.com/wuxujun/ai-agent/internal/logger"
 )
 
 // Skill holds the metadata parsed from a SKILL.md frontmatter. The body is NOT
@@ -27,13 +32,19 @@ import (
 type Skill struct {
 	Name         string   // frontmatter "name"; the unique key and use_skill argument
 	Description  string   // frontmatter "description"; one-line summary injected into the prompt
-	AllowedTools []string // optional frontmatter "allowed-tools"; advisory tool whitelist
+	AllowedTools []string // optional frontmatter "allowed-tools"; tool allowlist (enforced by the single-agent planner)
 	Dir          string   // absolute path to the skill directory
 	bodyPath     string   // absolute path to SKILL.md (body read lazily)
 }
 
-// Registry is a thread-safe, name-keyed collection of skills discovered under a
-// root directory.
+var skillLog = logger.Component("skills")
+var skillNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
+
+const MaxBodyBytes = 32 * 1024
+const MaxFileBytes = 256 * 1024
+const MaxResourceBytes = 64 * 1024
+
+// Registry is a thread-safe collection of skills discovered under a root.
 type Registry struct {
 	root  string
 	mu    sync.RWMutex
@@ -69,13 +80,21 @@ func (r *Registry) Load() error {
 		}
 		dir := filepath.Join(r.root, e.Name())
 		mdPath := filepath.Join(dir, "SKILL.md")
-		raw, err := os.ReadFile(mdPath)
+		raw, err := readSkillFile(dir, "SKILL.md", MaxFileBytes)
 		if err != nil {
 			continue // no SKILL.md in this dir; skip silently
 		}
 		meta, ok := parseFrontmatter(string(raw))
-		if !ok || strings.TrimSpace(meta.Name) == "" {
+		if !ok || !skillNamePattern.MatchString(meta.Name) {
 			continue // malformed or nameless; skip
+		}
+		if _, exists := loaded[meta.Name]; exists {
+			skillLog.Warn("duplicate skill skipped", "skill", meta.Name, "directory", e.Name())
+			continue
+		}
+		if utf8.RuneCountInString(meta.Description) > 1024 {
+			meta.Description = string([]rune(meta.Description)[:1024])
+			skillLog.Warn("skill description truncated", "skill", meta.Name, "limit_characters", 1024)
 		}
 		loaded[meta.Name] = Skill{
 			Name:         meta.Name,
@@ -100,6 +119,7 @@ func (r *Registry) List() []Skill {
 	defer r.mu.RUnlock()
 	out := make([]Skill, 0, len(r.items))
 	for _, s := range r.items {
+		s.AllowedTools = slices.Clone(s.AllowedTools)
 		out = append(out, s)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
@@ -111,6 +131,7 @@ func (r *Registry) Get(name string) (Skill, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	s, ok := r.items[name]
+	s.AllowedTools = slices.Clone(s.AllowedTools)
 	return s, ok
 }
 
@@ -125,26 +146,57 @@ func (r *Registry) Body(name string) (body string, resources []string, err error
 		return "", nil, fmt.Errorf("skills: unknown skill %q", name)
 	}
 
-	raw, err := os.ReadFile(s.bodyPath)
+	raw, err := readSkillFile(s.Dir, "SKILL.md", MaxFileBytes)
 	if err != nil {
-		return "", nil, fmt.Errorf("skills: read body %q: %w", s.bodyPath, err)
+		return "", nil, fmt.Errorf("skills: read body for %q: %w", name, err)
+	}
+	if meta, ok := parseFrontmatter(string(raw)); !ok || meta.Name != name {
+		return "", nil, fmt.Errorf("skills: invalid frontmatter")
 	}
 	body = stripFrontmatter(string(raw))
-
-	// Enumerate resource files alongside SKILL.md (one level; recurse if needed).
-	_ = filepath.WalkDir(s.Dir, func(path string, d os.DirEntry, walkErr error) error {
-		if walkErr != nil || d.IsDir() {
+	if len(body) > MaxBodyBytes {
+		return "", nil, fmt.Errorf("skills: body exceeds %d bytes", MaxBodyBytes)
+	}
+	// WalkDir does not follow symlinks. Prune hidden and deep directories.
+	err = filepath.WalkDir(s.Dir, func(path string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if path == s.Dir {
 			return nil
 		}
-		if path == s.bodyPath {
+		rel, err := filepath.Rel(s.Dir, path)
+		if err != nil {
+			return err
+		}
+		if strings.HasPrefix(d.Name(), ".") || strings.Count(filepath.ToSlash(rel), "/") > 2 {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
 			return nil
 		}
-		rel, relErr := filepath.Rel(s.Dir, path)
-		if relErr == nil {
-			resources = append(resources, rel)
+		if d.IsDir() {
+			return nil
+		}
+		if d.Type()&os.ModeSymlink != 0 || path == s.bodyPath {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			return nil
+		}
+		resources = append(resources, filepath.ToSlash(rel))
+		if len(resources) == 50 {
+			return filepath.SkipAll
 		}
 		return nil
 	})
+	if err != nil {
+		return "", nil, fmt.Errorf("skills: enumerate resources failed")
+	}
 	sort.Strings(resources)
 	return body, resources, nil
 }

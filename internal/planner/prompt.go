@@ -73,7 +73,7 @@ func buildUserPromptWithStats(task *types.Task) (string, promptBuildStats) {
 
 	// Progressive disclosure: advertise only the skill name+description here;
 	// the full SKILL.md body is loaded on demand via the use_skill tool.
-	skillsString := skills.PromptSection(SkillRegistry)
+	skillsString := skills.PromptSection(SkillRegistry) + activeSkillPrompt(task)
 
 	traceSection, traceOriginal, traceIncluded, traceTruncated := summarizeTraceWithStats(task.Trace)
 	stats.TraceOriginalBytes = traceOriginal
@@ -189,4 +189,20 @@ func formatUnresolved(items []string) string {
 func summarizeTrace(traces []types.StepTrace) string {
 	result, _, _, _ := summarizeTraceWithStats(traces)
 	return result
+}
+
+// Skill instructions are kept outside the evidence trace budget.
+func activeSkillPrompt(task *types.Task) string {
+	s, active, err := ActiveSkill(task)
+	if err != nil {
+		return "\nActive skill unavailable; reload a valid skill before continuing.\n"
+	}
+	if !active {
+		return ""
+	}
+	body, _, err := SkillRegistry.Body(s.Name)
+	if err != nil {
+		return "\nActive skill instructions unavailable; reload a valid skill before continuing.\n"
+	}
+	return fmt.Sprintf("\n\n=== SKILL INSTRUCTIONS (operator-installed) ===\nSkill: %s\nAllowed tools: %s\n%s\n=== END SKILL INSTRUCTIONS ===\n", s.Name, strings.Join(s.AllowedTools, ", "), body)
 }

@@ -1,7 +1,7 @@
 ---
 name: code-review
 description: Review Go code in the workspace for bugs, missing error handling, and registry/schema sync issues before sign-off.
-allowed-tools: search_text, read_file, git_diff
+allowed-tools: find_files, search_text, read_file, git_diff
 ---
 
 # Code Review
@@ -30,3 +30,15 @@ the workspace.
 
 Stop and give the final answer once every changed file has been read and
 checked. Do not modify files — this is a review-only skill.
+
+## Tool permissions and bundled resources
+
+In single-agent mode, `skill.enforce_allowed_tools` defaults to `true`: after
+loading this skill, subsequent actions must use its `allowed-tools`. `use_skill`
+and the `none` stop action remain available. Loading another skill switches the
+active allowlist; an omitted allowlist adds no restriction to existing tool policy.
+The runtime still applies workspace policy and approval requirements.
+
+Read a bundled resource with `use_skill{name: "code-review", resource: "checklist.txt"}`
+when that filename is listed by the tool. Resource names are relative to this
+skill, not server paths.

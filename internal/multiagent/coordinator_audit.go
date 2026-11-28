@@ -104,7 +104,7 @@ func (c *Coordinator) requireCriticApproval(ctx context.Context, task *types.Tas
 		if c.Metrics != nil {
 			c.Metrics.IncMultiAgentCriticReplan()
 		}
-		revised, err := c.Planner.Replan(ctx, task.Goal, task.Workspace, task.Trace, task.Memories)
+		revised, err := c.replanWithSkills(ctx, task)
 		if c.Metrics != nil {
 			outcome := "success"
 			if err != nil {

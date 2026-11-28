@@ -483,7 +483,7 @@ func (c *Coordinator) Run(ctx context.Context, task *types.Task) (runErr error) 
 			// Re-plan additional steps based on traces history
 			replanCtx := llmcore.WithTaskRoutingHints(ctx, task)
 			replanStart := time.Now()
-			newPlan, replanErr := c.Planner.Replan(replanCtx, task.Goal, task.Workspace, task.Trace, task.Memories)
+			newPlan, replanErr := c.replanWithSkills(replanCtx, task)
 			if c.Metrics != nil {
 				outcome := "success"
 				if replanErr != nil {

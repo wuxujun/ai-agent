@@ -89,5 +89,8 @@ func (m *MockPlanner) PlanNext(ctx context.Context, task *types.Task, onChunk fu
 
 	log.Info("planning completed", "task_id", task.ID, "step", task.StepCount+1, "thought", decision.ThoughtSummary, "planned_steps", plannedStepsForLog(task.StepCount+1, decision.Actions), "num_actions", len(decision.Actions), "stop", decision.Stop, "final_answer", decision.FinalAnswer)
 
+	if err := ValidateDecision(decision, task); err != nil {
+		return nil, err
+	}
 	return decision, nil
 }

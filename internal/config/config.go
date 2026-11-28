@@ -253,7 +253,8 @@ type Config struct {
 	Skill struct {
 		// Root is the directory scanned for <name>/SKILL.md skill packages,
 		// relative to the server's working directory unless absolute.
-		Root string `mapstructure:"root"`
+		Root                string `mapstructure:"root"`
+		EnforceAllowedTools bool   `mapstructure:"enforce_allowed_tools"`
 	} `mapstructure:"skill"`
 
 	Langfuse struct {
@@ -674,6 +675,7 @@ func setupViper() {
 	viper.SetDefault("tool.sandbox.pids_limit", 64)
 	viper.SetDefault("tool.sandbox.tmpfs_mib", 64)
 	viper.SetDefault("skill.root", "skills")
+	viper.SetDefault("skill.enforce_allowed_tools", true)
 	viper.SetDefault("rag.authorization", "")
 	viper.SetDefault("rag.tool_name", "search")
 	viper.SetDefault("rag.context_mode", "jit")
@@ -1365,6 +1367,9 @@ func diffConfigs(old, new *Config) []string {
 	addIf("log.directory", old.Log.Directory, new.Log.Directory)
 	addIfInt("log.retention_days", old.Log.RetentionDays, new.Log.RetentionDays)
 	addIf("skill.root", old.Skill.Root, new.Skill.Root)
+	if old.Skill.EnforceAllowedTools != new.Skill.EnforceAllowedTools {
+		changes = append(changes, "skill.enforce_allowed_tools: changed")
+	}
 	if old.Telemetry.Enabled != new.Telemetry.Enabled {
 		changes = append(changes, fmt.Sprintf("telemetry.enabled: %t → %t", old.Telemetry.Enabled, new.Telemetry.Enabled))
 	}

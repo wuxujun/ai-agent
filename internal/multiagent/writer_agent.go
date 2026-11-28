@@ -117,6 +117,9 @@ func (w *WriterAgent) buildPrompt(goal string, evidence []StepEvidence, memories
 
 	sb.WriteString("Evidence gathered during research:\n")
 	for i, ev := range evidence {
+		if ev.Action == "use_skill" {
+			continue
+		}
 		fmt.Fprintf(&sb, "\n── Step %d [%s / %s] ──\n", i+1, ev.StepID, ev.Action)
 		fmt.Fprintf(&sb, "Description : %s\n", ev.StepDesc)
 		fmt.Fprintf(&sb, "Observation : %s\n", ev.Observation)

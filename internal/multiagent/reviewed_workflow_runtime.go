@@ -181,7 +181,7 @@ func (c *Coordinator) runReviewedDAGVerification(ctx context.Context, task *type
 
 		replanCtx := llmcore.WithTaskRoutingHints(ctx, task)
 		replanStart := time.Now()
-		newPlan, replanErr := c.Planner.Replan(replanCtx, task.Goal, task.Workspace, task.Trace, task.Memories)
+		newPlan, replanErr := c.replanWithSkills(replanCtx, task)
 		if c.Metrics != nil {
 			outcome := "success"
 			if replanErr != nil {

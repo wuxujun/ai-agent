@@ -119,7 +119,7 @@ func (c *Coordinator) runResearchPhase(ctx context.Context, task *types.Task, st
 			log.Info("Triggering collaborative replan/error-correction loop", "task_id", task.ID, "replan_count", replansCount)
 
 			replanStart := time.Now()
-			newPlan, replanErr := c.Planner.Replan(ctx, task.Goal, task.Workspace, task.Trace, task.Memories)
+			newPlan, replanErr := c.replanWithSkills(ctx, task)
 			if c.Metrics != nil {
 				outcome := "success"
 				if replanErr != nil {
@@ -526,6 +526,9 @@ func totalTokensUsed(task *types.Task) int {
 func recoverStepEvidence(traces []types.StepTrace) []StepEvidence {
 	result := make([]StepEvidence, 0)
 	for _, trace := range traces {
+		if trace.Action == "use_skill" {
+			continue
+		}
 		if trace.AgentRole != RoleResearcher && trace.AgentRole != RoleExecutor {
 			continue
 		}

@@ -172,7 +172,7 @@ func plannerResearchActions() []string {
 	for _, name := range names {
 		// Detail tools require candidate IDs that do not exist until their search
 		// step has executed. Coordinator inserts these steps deterministically.
-		if name != "wiki_fetch" && name != "wiki_graph_fetch" && name != "rag_fetch" && name != "memory_get" {
+		if name != "use_skill" && name != "wiki_fetch" && name != "wiki_graph_fetch" && name != "rag_fetch" && name != "memory_get" {
 			result = append(result, name)
 		}
 	}
@@ -232,6 +232,7 @@ func (p *PlannerAgent) Plan(ctx context.Context, goal, workspace string, memorie
 		cfg = GetLLMConfig(activeTeam.Planner, config.LLMSceneMultiAgentPlanner)
 	}
 
+	userPrompt += plannerSkillSection(ctx)
 	actions := plannerResearchActionsFor(activeTeam.Planner)
 	if len(actions) == 0 {
 		return nil, fmt.Errorf("PlannerAgent team %q has no registered allowed tools", teamSnapshot.ActiveTeam)
@@ -239,6 +240,9 @@ func (p *PlannerAgent) Plan(ctx context.Context, goal, workspace string, memorie
 	usage, err := callLLMJSON(callCtx, cfg, systemPrompt, userPrompt, p.jsonSchema(actions), &plan)
 	if err != nil {
 		return nil, fmt.Errorf("PlannerAgent LLM call failed: %w", err)
+	}
+	if err := rejectSkillResearchSteps(&plan); err != nil {
+		return nil, err
 	}
 	plan.TokenUsage = usage
 	if repairUsage, repairErr := p.repairToolArguments(ctx, goal, &plan); repairErr != nil {
@@ -344,6 +348,7 @@ func (p *PlannerAgent) Replan(ctx context.Context, goal, workspace string, trace
 		cfg = GetLLMConfig(activeTeam.Planner, config.LLMSceneMultiAgentReplanner)
 	}
 
+	userPrompt += plannerSkillSection(ctx)
 	actions := plannerResearchActionsFor(activeTeam.Planner)
 	if len(actions) == 0 {
 		return nil, fmt.Errorf("PlannerAgent team %q has no registered allowed tools", teamSnapshot.ActiveTeam)
@@ -351,6 +356,9 @@ func (p *PlannerAgent) Replan(ctx context.Context, goal, workspace string, trace
 	usage, err := callLLMJSON(callCtx, cfg, systemPrompt, userPrompt, p.replanJsonSchema(actions), &plan)
 	if err != nil {
 		return nil, fmt.Errorf("PlannerAgent Replan LLM call failed: %w", err)
+	}
+	if err := rejectSkillResearchSteps(&plan); err != nil {
+		return nil, err
 	}
 	plan.TokenUsage = usage
 	if repairUsage, repairErr := p.repairToolArguments(ctx, goal, &plan); repairErr != nil {

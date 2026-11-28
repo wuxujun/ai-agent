@@ -31,6 +31,9 @@ func (f *FallbackPlanner) PlanNext(ctx context.Context, task *types.Task, onChun
 		log.Info("attempting primary planning strategy", "task_id", task.ID, "step", task.StepCount+1)
 		decision, err := f.Primary.PlanNext(ctx, task, onChunk)
 		if err == nil {
+			err = ValidateDecision(decision, task)
+		}
+		if err == nil {
 			span.SetAttributes(attribute.Bool("agent.fallback.used", false))
 			log.Info("primary planning strategy succeeded", "task_id", task.ID, "decision_source", decision.DecisionSource)
 			return decision, nil
@@ -47,6 +50,9 @@ func (f *FallbackPlanner) PlanNext(ctx context.Context, task *types.Task, onChun
 		span.SetAttributes(attribute.Bool("agent.fallback.used", true))
 		log.Info("falling back to secondary planner", "task_id", task.ID)
 		decision, err := f.Secondary.PlanNext(ctx, task, onChunk)
+		if err == nil {
+			err = ValidateDecision(decision, task)
+		}
 		if err != nil {
 			log.Error("secondary planner also failed", "task_id", task.ID, "error", err)
 			return nil, err

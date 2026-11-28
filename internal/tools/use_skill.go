@@ -37,15 +37,27 @@ type UseSkillTool struct {
 
 func (t *UseSkillTool) Name() string { return "use_skill" }
 
+// ObservationLimit preserves complete bounded skill instructions.
+func (t *UseSkillTool) ObservationLimit() int { return skills.MaxBodyBytes }
+
+// Resource reads have a separate 64KB bound; no mutable per-call state is kept.
+func (t *UseSkillTool) ObservationLimitFor(params map[string]any) int {
+	if resource, ok := params["resource"].(string); ok && resource != "" {
+		return skills.MaxResourceBytes
+	}
+	return t.ObservationLimit()
+}
+
 func (t *UseSkillTool) RiskLevel() types.RiskLevel { return types.RiskLevelLow }
 
 func (t *UseSkillTool) Description() string {
 	return "Load a skill's full instructions by name before performing a specialized task. " +
-		"Choose a name from the listed available skills, then follow the returned instructions using the other tools."
+		"Choose a name from the listed available skills, then follow the returned instructions using the other tools. Set resource to a bundled relative filename to read it; omit or leave empty to load instructions."
 }
 
 func (t *UseSkillTool) Parameters() map[string]any {
 	return map[string]any{
+		"resource": map[string]any{"type": "string", "description": "Optional bundled resource filename relative to the skill directory; empty loads SKILL.md instructions."},
 		"name": map[string]any{
 			"type":        "string",
 			"description": "Skill name to load; must exactly match one of the available skills.",
@@ -62,10 +74,18 @@ func (t *UseSkillTool) Validate(params map[string]any) error {
 	if strings.TrimSpace(name) == "" {
 		return fmt.Errorf("use_skill requires non-empty name")
 	}
+	if value, exists := params["resource"]; exists {
+		if _, ok := value.(string); !ok {
+			return fmt.Errorf("use_skill resource must be a string")
+		}
+	}
 	return nil
 }
 
 func (t *UseSkillTool) Execute(ctx context.Context, workspace string, params map[string]interface{}) (*ToolResult, error) {
+	if err := t.Validate(params); err != nil {
+		return nil, err
+	}
 	name, _ := params["name"].(string)
 	name = strings.TrimSpace(name)
 	mode := strings.TrimSpace(config.Get().Orchestrator.Mode)
@@ -102,6 +122,15 @@ func (t *UseSkillTool) Execute(ctx context.Context, workspace string, params map
 		return nil, err
 	}
 
+	if resource, _ := params["resource"].(string); resource != "" {
+		content, err := t.Skills.Resource(name, resource)
+		if err != nil {
+			recordSkillUseFailure(ctx, span, name, mode, err)
+			return nil, err
+		}
+		span.SetStatus(codes.Ok, "skill resource read")
+		return &ToolResult{Query: "use_skill_resource:" + name + "/" + resource, Observation: content}, nil
+	}
 	body, resources, err := t.Skills.Body(name)
 	if err != nil {
 		err = fmt.Errorf("use_skill: %w", err)
@@ -129,14 +158,20 @@ func (t *UseSkillTool) Execute(ctx context.Context, workspace string, params map
 		fmt.Fprintf(&b, "Allowed tools for this skill: %s\n\n", strings.Join(skill.AllowedTools, ", "))
 	}
 	if len(resources) > 0 {
-		fmt.Fprintf(&b, "Bundled resources (read with read_file relative to %s): %s\n\n", skill.Dir, strings.Join(resources, ", "))
+		fmt.Fprintf(&b, "Bundled resources (read with use_skill{name, resource}): %s\n\n", strings.Join(resources, ", "))
 	}
 	b.WriteString("--- SKILL INSTRUCTIONS ---\n")
 	b.WriteString(body)
 
+	observation := b.String()
+	// Metadata must never push valid instructions past the middleware limit.
+	// Near the boundary return the body alone; metadata is in the skill list.
+	if len(observation) > t.ObservationLimit() {
+		observation = body
+	}
 	return &ToolResult{
 		Query:       "use_skill:" + name,
-		Observation: b.String(),
+		Observation: observation,
 	}, nil
 }
 

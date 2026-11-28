@@ -126,6 +126,9 @@ func (p *LLMPlanner) PlanNext(ctx context.Context, task *types.Task, onChunk fun
 	ctx, span := tracer.Start(ctx, "planner.plan_next")
 	defer span.End()
 	if decision, ok := NextJITRetrievalDecision(task); ok {
+		if err := ValidateDecision(decision, task); err != nil {
+			return nil, err
+		}
 		decision.DecisionSource = "jit_router"
 		action := decision.Actions[0].Action
 		span.SetAttributes(
@@ -221,6 +224,9 @@ func (p *LLMPlanner) PlanNext(ctx context.Context, task *types.Task, onChunk fun
 	}
 
 	userPrompt, promptStats := buildUserPromptWithStats(promptTask)
+	if promptTask != task {
+		userPrompt += activeSkillPrompt(task)
+	}
 	req := PlanRequest{
 		Client:       client,
 		Model:        model,
@@ -397,14 +403,14 @@ func (p *LLMPlanner) PlanNext(ctx context.Context, task *types.Task, onChunk fun
 		)
 	}
 
-	if validationErr := ValidateDecision(&decision); validationErr != nil {
+	if validationErr := ValidateDecision(&decision, task); validationErr != nil {
 		var argumentErr *ToolArgumentValidationError
 		if p.ArgumentRepairer != nil && toolArgumentRepairConfigured() && llmcore.AllowedForTask(config.LLMSceneToolArgumentRepair, task) && errors.As(validationErr, &argumentErr) {
 			repaired, repairUsage, repairErr := p.ArgumentRepairer.Repair(ctx, task.Goal, argumentErr.Action, decision.Actions[argumentErr.ActionIndex].Parameters, argumentErr)
 			addTokenUsage(&usage, repairUsage)
 			if repairErr == nil {
 				decision.Actions[argumentErr.ActionIndex].Parameters = repaired
-				validationErr = ValidateDecision(&decision)
+				validationErr = ValidateDecision(&decision, task)
 				if validationErr == nil {
 					span.AddEvent("tool_arguments_repaired", trace.WithAttributes(attribute.String("tool.action", argumentErr.Action), attribute.Int("tool.action_index", argumentErr.ActionIndex)))
 				}

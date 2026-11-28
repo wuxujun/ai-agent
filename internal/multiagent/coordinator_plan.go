@@ -22,7 +22,7 @@ func (c *Coordinator) runPlanPhase(ctx context.Context, task *types.Task) (*Rese
 		plan = researchPlanFromJITDecision(task, decision)
 		log.Info("Planning resolved by JIT retrieval router", "task_id", task.ID, "action", plan.Steps[0].Action, "rag_configured", strings.TrimSpace(config.Get().RAG.SearchURL) != "")
 	} else {
-		plan, err = c.Planner.Plan(ctx, task.Goal, task.Workspace, task.Memories)
+		plan, err = c.planWithSkills(ctx, task)
 	}
 	elapsed := time.Since(start)
 

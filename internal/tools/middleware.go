@@ -87,7 +87,14 @@ func (m *toolMiddleware) Execute(ctx context.Context, workspace string, params m
 	// bytes, and slicing a UTF-8 sequence at byte 4000 used to leave an invalid
 	// leading byte immediately before the truncation marker. PostgreSQL rejects
 	// such trace text with SQLSTATE 22021.
-	result.Observation = truncateToolObservation(result.Observation, 4000)
+	limit := 4000
+	if provider, ok := m.Tool.(interface{ ObservationLimit() int }); ok && provider.ObservationLimit() > 0 {
+		limit = provider.ObservationLimit()
+	}
+	if provider, ok := m.Tool.(interface{ ObservationLimitFor(map[string]any) int }); ok && provider.ObservationLimitFor(params) > 0 {
+		limit = provider.ObservationLimitFor(params)
+	}
+	result.Observation = truncateToolObservation(result.Observation, limit)
 
 	// 2. Evidence standardization is handled per-tool in their Execute implementations.
 	// No middleware-level override needed at this time.
