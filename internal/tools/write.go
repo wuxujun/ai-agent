@@ -38,7 +38,7 @@ func (t *WriteFileTool) Validate(params map[string]any) error {
 	if path == "" {
 		return fmt.Errorf("write_file requires non-empty path")
 	}
-	if strings.HasPrefix(path, "/") || strings.Contains(path, "..") {
+	if filepath.IsAbs(path) || hasParentPathSegment(path) {
 		return fmt.Errorf("invalid write_file path")
 	}
 	if _, ok := params["content"].(string); !ok {
@@ -58,6 +58,10 @@ func (t *WriteFileTool) Execute(ctx context.Context, workspace string, params ma
 		return nil, err
 	}
 	path, _ := params["path"].(string)
+	path = strings.TrimSpace(path)
+	if err := policy.ValidateMutableWorkspacePath(workspace, path); err != nil {
+		return nil, fmt.Errorf("write_file path violation: %w", err)
+	}
 	content, _ := params["content"].(string)
 	err := WriteFile(workspace, path, content)
 	if err != nil {
@@ -76,6 +80,9 @@ func init() {
 // WriteFile writes the given content to a relative path inside the workspace.
 // It automatically creates any parent directories that do not exist.
 func WriteFile(workspace string, relativePath string, content string) error {
+	if err := policy.ValidateMutableWorkspacePath(workspace, relativePath); err != nil {
+		return err
+	}
 	full := filepath.Join(workspace, relativePath)
 	if err := policy.ValidateWritePath(workspace, full); err != nil {
 		return err
@@ -119,4 +126,13 @@ func writeFileInRoot(root *os.Root, relativePath, content string) error {
 		return fmt.Errorf("failed to write content safely: %w", err)
 	}
 	return f.Close()
+}
+
+func hasParentPathSegment(path string) bool {
+	for _, segment := range strings.Split(filepath.ToSlash(path), "/") {
+		if segment == ".." {
+			return true
+		}
+	}
+	return false
 }

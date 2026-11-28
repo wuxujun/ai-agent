@@ -612,6 +612,10 @@ telemetry:
 
 # Tool execution configuration
 tool:
+  # Workspace-relative Go glob patterns; case-insensitive, NFC normalized.
+  # Matching an ancestor denies descendants; * does not cross / (no recursive **).
+  # VCS metadata is always denied. Env: AI_AGENT_TOOL_WRITE_DENYLIST (comma-separated).
+  # write_denylist: [] # default; uncomment to add denied paths
   # Subprocesses inherit only baseline OS variables plus reviewed names here.
   # Service credentials and loader/shell injection variables cannot be allowed.
   # HOME is the task workspace; Git ignores service global/system configuration.

@@ -52,7 +52,7 @@ func (t *ApplyPatchTool) Validate(params map[string]any) error {
 	if path == "" {
 		return fmt.Errorf("apply_patch requires non-empty path")
 	}
-	if strings.HasPrefix(path, "/") || strings.Contains(path, "..") {
+	if filepath.IsAbs(path) || hasParentPathSegment(path) {
 		return fmt.Errorf("invalid file path")
 	}
 
@@ -78,6 +78,9 @@ func (t *ApplyPatchTool) Execute(ctx context.Context, workspace string, params m
 	path = strings.TrimSpace(path)
 	patch, _ := params["patch"].(string)
 
+	if err := policy.ValidateMutableWorkspacePath(workspace, path); err != nil {
+		return nil, fmt.Errorf("apply_patch path violation: %w", err)
+	}
 	fullPath := filepath.Join(workspace, path)
 	if err := policy.ValidateWorkspace(workspace); err != nil {
 		return nil, fmt.Errorf("apply_patch workspace policy violation: %w", err)
@@ -194,6 +197,9 @@ func applySearchReplaceBlocks(ctx context.Context, workspace, filePath string, b
 	}
 	relativePath, err := filepath.Rel(workspace, filePath)
 	if err != nil {
+		return err
+	}
+	if err := policy.ValidateMutableWorkspacePath(workspace, relativePath); err != nil {
 		return err
 	}
 	root, err := os.OpenRoot(workspace)

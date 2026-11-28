@@ -22,6 +22,9 @@ type patchLine struct {
 // applyUnifiedDiff supports a single existing file. Applying hunks in memory
 // lets the same os.Root operations protect both accepted patch formats.
 func applyUnifiedDiff(ctx context.Context, workspace, relativePath, patchContent string) error {
+	if err := policy.ValidateMutableWorkspacePath(workspace, relativePath); err != nil {
+		return err
+	}
 	fullPath := filepath.Join(workspace, relativePath)
 	if err := policy.ValidateReadPath(workspace, fullPath); err != nil {
 		return err

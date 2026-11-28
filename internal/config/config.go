@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"path"
 	"reflect"
 	"slices"
 	"sort"
@@ -241,6 +242,8 @@ type Config struct {
 	} `mapstructure:"telemetry"`
 
 	Tool struct {
+		// WriteDenylist contains workspace-relative path.Match globs, matched case-insensitively.
+		WriteDenylist        []string                `mapstructure:"write_denylist"`
 		TimeoutSeconds       int                     `mapstructure:"timeout_seconds"`
 		EnvironmentAllowlist []string                `mapstructure:"environment_allowlist"`
 		Sandbox              containersandbox.Config `mapstructure:"sandbox"`
@@ -656,6 +659,7 @@ func setupViper() {
 	viper.SetDefault("telemetry.environment", "dev")
 	viper.SetDefault("telemetry.exporter", "otlp")
 	viper.SetDefault("api.trace_view_url_template", "")
+	viper.SetDefault("tool.write_denylist", []string{})
 	viper.SetDefault("tool.timeout_seconds", 120)
 	viper.SetDefault("tool.environment_allowlist", []string{})
 	viper.SetDefault("tool.sandbox.mode", "local")
@@ -717,6 +721,7 @@ func setupViper() {
 	viper.SetDefault("langfuse.bootstrap_timeout_seconds", 15)
 
 	// Explicit bindings for standard env variables
+	_ = viper.BindEnv("tool.write_denylist", "AI_AGENT_TOOL_WRITE_DENYLIST")
 	_ = viper.BindEnv("tool.environment_allowlist", "AI_AGENT_TOOL_ENVIRONMENT_ALLOWLIST")
 	_ = viper.BindEnv("api.addr", "AI_AGENT_API_ADDR")
 	_ = viper.BindEnv("api.api_key", "AI_AGENT_API_KEY")
@@ -920,6 +925,7 @@ func cloneConfig(source *Config) *Config {
 		return &Config{}
 	}
 	cloned := *source
+	cloned.Tool.WriteDenylist = append([]string(nil), source.Tool.WriteDenylist...)
 	cloned.API.TrustedProxies = append([]string(nil), source.API.TrustedProxies...)
 	cloned.Tool.EnvironmentAllowlist = append([]string(nil), source.Tool.EnvironmentAllowlist...)
 	cloned.API.Auth.JWT.AllowedAlgorithms = append([]string(nil), source.API.Auth.JWT.AllowedAlgorithms...)
@@ -1330,6 +1336,9 @@ func diffConfigs(old, new *Config) []string {
 	addIf("embedding.model", old.Embedding.Model, new.Embedding.Model)
 
 	// Tool / Log / Skill / Telemetry
+	if !slices.Equal(old.Tool.WriteDenylist, new.Tool.WriteDenylist) {
+		changes = append(changes, "tool.write_denylist: changed")
+	}
 	addIfInt("tool.timeout_seconds", old.Tool.TimeoutSeconds, new.Tool.TimeoutSeconds)
 	if old.Tool.Sandbox != new.Tool.Sandbox {
 		changes = append(changes, "tool.sandbox: changed (restart required)")
@@ -1679,6 +1688,20 @@ func isBrainProjectSlug(value string) bool {
 // LLM request. API keys are intentionally not required here because Ollama and
 // LiteLLM may run without authentication.
 func (c *Config) Validate() error {
+	for _, pattern := range c.Tool.WriteDenylist {
+		if strings.TrimSpace(pattern) == "" || strings.HasPrefix(pattern, "/") || strings.ContainsRune(pattern, '\\') {
+			return errors.New("tool.write_denylist requires non-empty workspace-relative globs using / separators")
+		}
+		for _, segment := range strings.Split(pattern, "/") {
+			if segment == ".." {
+				return errors.New("tool.write_denylist must not contain parent traversal")
+			}
+		}
+		if _, err := path.Match(pattern, ""); err != nil {
+			return fmt.Errorf("tool.write_denylist: invalid glob: %w", err)
+		}
+	}
+
 	for _, proxy := range c.API.TrustedProxies {
 		if net.ParseIP(proxy) == nil {
 			if _, _, err := net.ParseCIDR(proxy); err != nil {
