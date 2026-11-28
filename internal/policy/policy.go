@@ -468,13 +468,42 @@ func SafeHTTPClient(timeout time.Duration) *http.Client {
 
 // ConfiguredHTTPClient applies the outbound network policy selected for a
 // trusted, operator-configured endpoint. The default path is the SSRF-safe
-// client. An explicit private-network opt-in still enforces HTTP(S)-only
-// redirects and bounded connection behavior.
+// client. An explicit private-network opt-in permits private IPs, but never
+// cloud metadata addresses, and confines redirects to the original authority.
 func ConfiguredHTTPClient(timeout time.Duration, allowPrivate bool) *http.Client {
 	if !allowPrivate {
 		return SafeHTTPClient(timeout)
 	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
+	// A proxy could resolve the endpoint itself and bypass our IP validation.
+	transport.Proxy = nil
+	transport.DialTLSContext = nil
+	transport.DialTLS = nil
+	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		host, port, err := net.SplitHostPort(address)
+		if err != nil {
+			return nil, fmt.Errorf("configured endpoint: invalid address: %w", err)
+		}
+		var ips []net.IP
+		if ip := net.ParseIP(host); ip != nil {
+			ips = []net.IP{ip}
+		} else {
+			ips, err = lookupIP(host)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("configured endpoint: DNS lookup failed: %w", err)
+		}
+		if len(ips) == 0 {
+			return nil, errors.New("configured endpoint: DNS lookup returned no addresses")
+		}
+		for _, ip := range ips {
+			if isMetadataIP(ip) {
+				return nil, errors.New("configured endpoint: invalid or cloud metadata IP blocked")
+			}
+		}
+		// Resolve once and dial only the validated numeric address.
+		return dialResolvedIP(ctx, network, net.JoinHostPort(ips[0].String(), port), timeout)
+	}
 	return &http.Client{
 		Transport: otelhttp.NewTransport(transport),
 		Timeout:   timeout,
@@ -482,10 +511,37 @@ func ConfiguredHTTPClient(timeout time.Duration, allowPrivate bool) *http.Client
 			if len(via) >= 10 {
 				return fmt.Errorf("stopped after 10 redirects")
 			}
+			if req == nil || req.URL == nil || len(via) == 0 || via[0] == nil || via[0].URL == nil {
+				return errors.New("configured endpoint redirect violation: missing original or target URL")
+			}
 			if err := ValidateConfiguredURL(req.URL.String(), true); err != nil {
 				return fmt.Errorf("configured endpoint redirect violation: %w", err)
+			}
+			if req.URL.Host != via[0].URL.Host || via[0].URL.Host == "" {
+				return errors.New("configured endpoint redirect violation: host:port differs from original request")
 			}
 			return nil
 		},
 	}
+}
+
+var metadataIPPrefixes = [...]netip.Prefix{
+	netip.MustParsePrefix("169.254.0.0/16"),
+	netip.MustParsePrefix("fe80::/10"),
+	netip.MustParsePrefix("fd00:ec2::254/128"),
+	netip.MustParsePrefix("100.100.100.200/32"),
+}
+
+func isMetadataIP(ip net.IP) bool {
+	addr, ok := netip.AddrFromSlice(ip)
+	if !ok {
+		return true
+	}
+	addr = addr.Unmap()
+	for _, prefix := range metadataIPPrefixes {
+		if prefix.Contains(addr) {
+			return true
+		}
+	}
+	return false
 }
