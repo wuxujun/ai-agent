@@ -247,6 +247,7 @@ type Config struct {
 		TimeoutSeconds       int                     `mapstructure:"timeout_seconds"`
 		EnvironmentAllowlist []string                `mapstructure:"environment_allowlist"`
 		Sandbox              containersandbox.Config `mapstructure:"sandbox"`
+		SQLQuery             SQLQueryConfig          `mapstructure:"sql_query"`
 	} `mapstructure:"tool"`
 
 	Skill struct {
@@ -661,6 +662,8 @@ func setupViper() {
 	viper.SetDefault("api.trace_view_url_template", "")
 	viper.SetDefault("tool.write_denylist", []string{})
 	viper.SetDefault("tool.timeout_seconds", 120)
+	viper.SetDefault("tool.sql_query.max_memory_mib", 64)
+	viper.SetDefault("tool.sql_query.timeout_seconds", 10)
 	viper.SetDefault("tool.environment_allowlist", []string{})
 	viper.SetDefault("tool.sandbox.mode", "local")
 	viper.SetDefault("tool.sandbox.socket_path", "/var/run/docker.sock")
@@ -1081,6 +1084,7 @@ func validateRestartRequiredReload(old, new *Config) error {
 		{"orchestrator.mode", old.Orchestrator.Mode != new.Orchestrator.Mode},
 		{"skill.root", old.Skill.Root != new.Skill.Root},
 		{"tool.sandbox", old.Tool.Sandbox != new.Tool.Sandbox},
+		{"tool.sql_query.max_memory_mib", old.Tool.SQLQuery.MaxMemoryMiB != new.Tool.SQLQuery.MaxMemoryMiB},
 		{"telemetry", !reflect.DeepEqual(old.Telemetry, new.Telemetry)},
 		{"mcp.servers", mcpServersChanged(old.MCP.Servers, new.MCP.Servers)},
 	} {
@@ -1340,6 +1344,8 @@ func diffConfigs(old, new *Config) []string {
 		changes = append(changes, "tool.write_denylist: changed")
 	}
 	addIfInt("tool.timeout_seconds", old.Tool.TimeoutSeconds, new.Tool.TimeoutSeconds)
+	addIfInt("tool.sql_query.timeout_seconds", old.Tool.SQLQuery.TimeoutSeconds, new.Tool.SQLQuery.TimeoutSeconds)
+	addIfInt("tool.sql_query.max_memory_mib", old.Tool.SQLQuery.MaxMemoryMiB, new.Tool.SQLQuery.MaxMemoryMiB)
 	if old.Tool.Sandbox != new.Tool.Sandbox {
 		changes = append(changes, "tool.sandbox: changed (restart required)")
 	}
@@ -1688,6 +1694,9 @@ func isBrainProjectSlug(value string) bool {
 // LLM request. API keys are intentionally not required here because Ollama and
 // LiteLLM may run without authentication.
 func (c *Config) Validate() error {
+	if _, _, err := c.Tool.SQLQuery.Limits(); err != nil {
+		return err
+	}
 	for _, pattern := range c.Tool.WriteDenylist {
 		if strings.TrimSpace(pattern) == "" || strings.HasPrefix(pattern, "/") || strings.ContainsRune(pattern, '\\') {
 			return errors.New("tool.write_denylist requires non-empty workspace-relative globs using / separators")

@@ -637,6 +637,15 @@ tool:
   # Env override: AI_AGENT_TOOL_TIMEOUT_SECONDS
   timeout_seconds: 120
 
+  # SQLite queries use the smaller of this timeout and tool.timeout_seconds.
+  # Memory: 1..2047 MiB (0 uses 64); timeout: 1..3600 seconds (0 uses 10).
+  # The SQLite heap cap is process-wide, including other SQLite users.
+  # Memory changes require restart; timeout changes support hot reload.
+  # WAL databases are rejected because the pinned read-only VFS cannot read WAL.
+  # sql_query:
+  #   max_memory_mib: 64
+  #   timeout_seconds: 10
+
 # Skill discovery configuration
 skill:
   # Root directory scanned for skills (containing <name>/SKILL.md).

@@ -3,16 +3,24 @@ package tools
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/wuxujun/ai-agent/internal/config"
 	"github.com/wuxujun/ai-agent/internal/policy"
 	"github.com/wuxujun/ai-agent/internal/types"
-	_ "modernc.org/sqlite"
+	"modernc.org/libc"
+	"modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
+	"modernc.org/sqlite/vfs"
 )
 
 type SQLQueryTool struct{}
@@ -31,11 +39,11 @@ func (t *SQLQueryTool) RiskLevel() types.RiskLevel {
 }
 
 func (t *SQLQueryTool) RetryPolicy() RetryPolicy {
-	return RetryPolicy{MaxRetries: 2, Backoff: time.Second}
+	return RetryPolicy{}
 }
 
 func (t *SQLQueryTool) Description() string {
-	return "Execute SELECT, WITH, or EXPLAIN SELECT queries against an existing workspace SQLite database. Uses SQL token checks and a read-only connection. Results are limited to 100 rows and 1 MiB per observation/evidence text."
+	return "Execute SELECT, WITH, or EXPLAIN SELECT queries against an existing workspace SQLite database (WAL databases are unsupported). Uses SQL token checks, a read-only connection, and configured memory/time limits. Results are limited to 100 rows and 1 MiB per observation/evidence text."
 }
 
 func (t *SQLQueryTool) Parameters() map[string]any {
@@ -71,6 +79,12 @@ func (t *SQLQueryTool) Execute(ctx context.Context, workspace string, params map
 	if err := t.Validate(params); err != nil {
 		return nil, err
 	}
+	memoryBytes, seconds, err := config.Get().Tool.SQLQuery.Limits()
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, min(time.Duration(seconds)*time.Second, toolTimeout()))
+	defer cancel()
 	path, _ := params["path"].(string)
 	path = strings.TrimSpace(path)
 	if path == "" {
@@ -91,14 +105,24 @@ func (t *SQLQueryTool) Execute(ctx context.Context, workspace string, params map
 		}
 		return nil, fmt.Errorf("failed to open database: %w", err)
 	}
-	db, err := openReadOnlySQLite(fullPath)
+	db, err := openWorkspaceSQLite(workspace, path, memoryBytes)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open database: %w", err)
 	}
 	defer db.Close()
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("failed to initialize database: %w", err)
+	}
+	defer conn.Close()
+	// Heap limits do not reject virtual zero blobs; a length limit also bounds
+	// these values before materialization, including inside malicious views.
+	if _, err := sqlite.Limit(conn, sqlite3.SQLITE_LIMIT_LENGTH, memoryBytes); err != nil {
+		return nil, err
+	}
 
 	// The caller's timeout/cancellation applies to opening and iterating too.
-	rows, err := db.QueryContext(ctx, query)
+	rows, err := conn.QueryContext(ctx, query)
 	if err != nil {
 		return nil, fmt.Errorf("SQL execution error: %w", err)
 	}
@@ -199,23 +223,96 @@ func (t *SQLQueryTool) Execute(ctx context.Context, workspace string, params map
 	}, nil
 }
 
-// URI-encode the actual filename: percent escapes in a filesystem path must
-// never be interpreted as path traversal or SQLite connection parameters.
-// modernc applies _pragma to EVERY newly opened connection, including a pool
-// replacement; mode=ro independently prevents writes to the main database.
-func openReadOnlySQLite(path string) (*sql.DB, error) {
-	absPath, err := filepath.Abs(path)
+// Filenames are opened as literal filesystem paths, never URI parameters.
+// modernc applies _pragma to every newly opened connection, including replacements.
+func openReadOnlySQLite(path string) (*readOnlySQLite, error) {
+	memoryBytes, _, err := config.Get().Tool.SQLQuery.Limits()
 	if err != nil {
 		return nil, err
 	}
-	uriPath := filepath.ToSlash(absPath)
-	if !strings.HasPrefix(uriPath, "/") {
-		uriPath = "/" + uriPath
+	return openWorkspaceSQLite(filepath.Dir(path), filepath.Base(path), memoryBytes)
+}
+
+// modernc v1.50.1 ignores nofollow=1. Pin the file through os.Root instead:
+// SQLite's VFS can only read this handle, never reopen an attacker-swapped path.
+// The fs.FS VFS does not support WAL; reject that format rather than read stale data.
+func openWorkspaceSQLite(workspace, path string, memoryBytes int) (*readOnlySQLite, error) {
+	if sqliteMemoryConfigErr != nil {
+		return nil, sqliteMemoryConfigErr
 	}
-	u := url.URL{Scheme: "file", Path: uriPath, RawQuery: url.Values{
-		"mode": {"ro"}, "_pragma": {"query_only(1)"},
+	root, err := os.OpenRoot(workspace)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	file, err := root.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		file.Close()
+		return nil, fmt.Errorf("database must be a regular file: %v", err)
+	}
+	var header [20]byte
+	if _, err := file.ReadAt(header[:], 0); err != nil && err != io.EOF {
+		file.Close()
+		return nil, err
+	}
+	if header[18] == 2 || header[19] == 2 {
+		file.Close()
+		return nil, fmt.Errorf("WAL databases are unsupported by the pinned read-only VFS")
+	}
+	name, filesystem, err := vfs.New(pinnedSQLiteFile{file, info})
+	if err != nil {
+		file.Close()
+		return nil, err
+	}
+	u := url.URL{Scheme: "file", Path: "/database", RawQuery: url.Values{
+		"mode": {"ro"}, "nofollow": {"1"}, "vfs": {name},
+		// The URI preserves this order; modernc executes in lexicographic order.
+		"_pragma": {"query_only(1)", "trusted_schema(0)", fmt.Sprintf("hard_heap_limit(%d)", memoryBytes), "mmap_size(0)"},
 	}.Encode()}
-	return sql.Open("sqlite", u.String())
+	db, err := sql.Open("sqlite", u.String())
+	if err != nil {
+		filesystem.Close()
+		file.Close()
+		return nil, err
+	}
+	return &readOnlySQLite{DB: db, filesystem: filesystem, file: file}, nil
+}
+
+type pinnedSQLiteFile struct {
+	file *os.File
+	info fs.FileInfo
+}
+
+func (p pinnedSQLiteFile) Open(name string) (fs.File, error) {
+	if name != "database" && name != "/database" {
+		return nil, fs.ErrNotExist
+	}
+	return &pinnedSQLiteReader{SectionReader: io.NewSectionReader(p.file, 0, p.info.Size()), info: p.info}, nil
+}
+
+type pinnedSQLiteReader struct {
+	*io.SectionReader
+	info fs.FileInfo
+}
+
+func (r *pinnedSQLiteReader) Stat() (fs.FileInfo, error) { return r.info, nil }
+func (r *pinnedSQLiteReader) Close() error               { return nil }
+
+type readOnlySQLite struct {
+	*sql.DB
+	filesystem *vfs.FS
+	file       *os.File
+	once       sync.Once
+	closeErr   error
+}
+
+func (db *readOnlySQLite) Close() error {
+	db.once.Do(func() { db.closeErr = errors.Join(db.DB.Close(), db.filesystem.Close(), db.file.Close()) })
+	return db.closeErr
 }
 
 // ValidateSQLReadOnly checks that the SQL query is strictly read-only
@@ -238,7 +335,6 @@ func ValidateSQLReadOnly(query string) error {
 		"DROP":     true,
 		"ALTER":    true,
 		"CREATE":   true,
-		"REPLACE":  true,
 		"TRUNCATE": true,
 		"MERGE":    true,
 		"GRANT":    true,
@@ -410,6 +506,18 @@ func tokenizeSQL(query string) ([]string, error) {
 	return tokens, nil
 }
 
+var sqliteMemoryConfigErr error
+
 func init() {
+	// This SQLite build defaults MEMSTATUS off, which disables heap enforcement.
+	// Configure it before any connection initializes SQLite; fail closed if late.
+	tls := libc.NewTLS()
+	p := tls.Alloc(8)
+	libc.VaList(p, int32(1))
+	if rc := sqlite3.Xsqlite3_config(tls, sqlite3.SQLITE_CONFIG_MEMSTATUS, p); rc != sqlite3.SQLITE_OK {
+		sqliteMemoryConfigErr = fmt.Errorf("cannot enable SQLite heap accounting: code %d", rc)
+	}
+	tls.Free(8)
+	tls.Close()
 	Register(&SQLQueryTool{})
 }
