@@ -12,7 +12,7 @@ type multiInjectionDetector struct{ calls int }
 
 func (d *multiInjectionDetector) Detect(_ context.Context, _ *types.Task, sources []promptguard.Source) (*promptguard.Result, types.TokenUsage, error) {
 	d.calls++
-	return &promptguard.Result{Findings: []promptguard.Finding{{SourceID: sources[0].ID, Risk: "suspicious", Category: "role_manipulation", Reason: "tries to change the writer role"}}}, types.TokenUsage{TotalTokens: 4}, nil
+	return &promptguard.Result{Findings: []promptguard.Finding{{SourceID: sources[0].ID, Risk: "malicious", Category: "role_manipulation", Reason: "tries to change the writer role"}}}, types.TokenUsage{TotalTokens: 4}, nil
 }
 
 func TestCoordinatorQuarantinesExternalResearchBeforeWriter(t *testing.T) {
