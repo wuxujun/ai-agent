@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -297,12 +298,28 @@ func writeWorkspaceFileAtomically(ctx context.Context, root *os.Root, relativePa
 	if len(content) > maxPatchFileBytes {
 		return fmt.Errorf("patched file exceeds 4 MiB limit")
 	}
+	return replaceWorkspaceFileAtomically(ctx, root, relativePath, bytes.NewReader(content), false)
+}
+
+// replaceWorkspaceFileAtomically stages content beside the target. Only a fully
+// written and closed temporary file can replace the original at the commit point.
+// A reader argument permits deterministic partial-write failure tests without
+// shared mutable hooks.
+func replaceWorkspaceFileAtomically(ctx context.Context, root *os.Root, relativePath string, content io.Reader, allowCreate bool) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	mode := os.FileMode(0644)
 	info, err := root.Lstat(relativePath)
 	if err != nil {
-		return fmt.Errorf("failed to inspect target file: %w", err)
-	}
-	if !info.Mode().IsRegular() {
-		return fmt.Errorf("patch target must be a regular file")
+		if !allowCreate || !os.IsNotExist(err) {
+			return fmt.Errorf("failed to inspect target file: %w", err)
+		}
+	} else {
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("write target must be a regular file")
+		}
+		mode = info.Mode()
 	}
 	random := make([]byte, 16)
 	if _, err := rand.Read(random); err != nil {
@@ -314,11 +331,11 @@ func writeWorkspaceFileAtomically(ctx context.Context, root *os.Root, relativePa
 		return fmt.Errorf("failed to create safe temp file: %w", err)
 	}
 	defer root.Remove(tmpName)
-	if _, err := tmp.Write(content); err != nil {
+	if _, err := io.Copy(tmp, &patchContextReader{ctx: ctx, reader: content}); err != nil {
 		_ = tmp.Close()
 		return fmt.Errorf("failed to write temp patch content: %w", err)
 	}
-	if err := tmp.Chmod(info.Mode()); err != nil {
+	if err := tmp.Chmod(mode); err != nil {
 		_ = tmp.Close()
 		return fmt.Errorf("failed to preserve target permissions: %w", err)
 	}

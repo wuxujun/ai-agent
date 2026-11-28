@@ -3,12 +3,13 @@ package tools
 import (
 	"context"
 	"fmt"
-	"github.com/wuxujun/ai-agent/internal/types"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/wuxujun/ai-agent/internal/policy"
+	"github.com/wuxujun/ai-agent/internal/types"
 )
 
 type WriteFileTool struct{}
@@ -63,7 +64,7 @@ func (t *WriteFileTool) Execute(ctx context.Context, workspace string, params ma
 		return nil, fmt.Errorf("write_file path violation: %w", err)
 	}
 	content, _ := params["content"].(string)
-	err := WriteFile(workspace, path, content)
+	err := writeFile(ctx, workspace, path, content)
 	if err != nil {
 		return nil, err
 	}
@@ -80,6 +81,10 @@ func init() {
 // WriteFile writes the given content to a relative path inside the workspace.
 // It automatically creates any parent directories that do not exist.
 func WriteFile(workspace string, relativePath string, content string) error {
+	return writeFile(context.Background(), workspace, relativePath, content)
+}
+
+func writeFile(ctx context.Context, workspace, relativePath, content string) error {
 	if err := policy.ValidateMutableWorkspacePath(workspace, relativePath); err != nil {
 		return err
 	}
@@ -93,39 +98,21 @@ func WriteFile(workspace string, relativePath string, content string) error {
 		return err
 	}
 	defer root.Close()
-	return writeFileInRoot(root, relativePath, content)
+	return writeFileInRootFromReader(ctx, root, relativePath, strings.NewReader(content))
 }
 
 func writeFileInRoot(root *os.Root, relativePath, content string) error {
+	return writeFileInRootFromReader(context.Background(), root, relativePath, strings.NewReader(content))
+}
+
+func writeFileInRootFromReader(ctx context.Context, root *os.Root, relativePath string, content io.Reader) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err := root.MkdirAll(filepath.Dir(relativePath), 0755); err != nil {
 		return err
 	}
-	// Do not truncate until the descriptor is known to be a regular file.
-	// Root keeps ancestor swaps confined; O_NOFOLLOW rejects the final symlink.
-	if info, err := root.Lstat(relativePath); err == nil && !info.Mode().IsRegular() {
-		return fmt.Errorf("write_file requires a regular file")
-	} else if err != nil && !os.IsNotExist(err) {
-		return err
-	}
-	f, err := root.OpenFile(relativePath, os.O_WRONLY|os.O_CREATE|policy.O_NOFOLLOW|readFileNonblock, 0644)
-	if err != nil {
-		return fmt.Errorf("failed to open file safely: %w", err)
-	}
-	defer f.Close()
-	info, err := f.Stat()
-	if err != nil {
-		return err
-	}
-	if !info.Mode().IsRegular() {
-		return fmt.Errorf("write_file requires a regular file")
-	}
-	if err := f.Truncate(0); err != nil {
-		return err
-	}
-	if _, err := f.WriteString(content); err != nil {
-		return fmt.Errorf("failed to write content safely: %w", err)
-	}
-	return f.Close()
+	return replaceWorkspaceFileAtomically(ctx, root, relativePath, content, true)
 }
 
 func hasParentPathSegment(path string) bool {

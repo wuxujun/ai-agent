@@ -1,9 +1,12 @@
 package tools
 
 import (
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -49,5 +52,63 @@ func TestWriteFileCreatesParentsAndTruncatesRegularFile(t *testing.T) {
 		if err != nil || string(data) != content {
 			t.Fatalf("data=%q err=%v", data, err)
 		}
+	}
+}
+
+func TestWriteFileFailurePreservesOriginal(t *testing.T) {
+	workspace := t.TempDir()
+	target := filepath.Join(workspace, "target.txt")
+	if err := os.WriteFile(target, []byte("original"), 0750); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	failure := errors.New("simulated write failure")
+	reader := io.MultiReader(strings.NewReader("partial"), failingWriteContent{failure})
+	if err := writeFileInRootFromReader(t.Context(), root, "target.txt", reader); !errors.Is(err, failure) {
+		t.Fatalf("err=%v", err)
+	}
+	data, err := os.ReadFile(target)
+	if err != nil || string(data) != "original" {
+		t.Fatalf("data=%q err=%v", data, err)
+	}
+	entries, err := os.ReadDir(workspace)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("temporary file leaked: %v %v", entries, err)
+	}
+}
+
+type failingWriteContent struct{ err error }
+
+func (r failingWriteContent) Read([]byte) (int, error) { return 0, r.err }
+
+func TestWriteFilePreservesPermissions(t *testing.T) {
+	workspace := t.TempDir()
+	target := filepath.Join(workspace, "target.txt")
+	if err := WriteFile(workspace, "target.txt", "new"); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0644 {
+		t.Fatalf("new mode=%o", info.Mode().Perm())
+	}
+	if err := os.Chmod(target, 0750); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteFile(workspace, "target.txt", "replacement"); err != nil {
+		t.Fatal(err)
+	}
+	info, err = os.Stat(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0750 {
+		t.Fatalf("existing mode=%o", info.Mode().Perm())
 	}
 }
