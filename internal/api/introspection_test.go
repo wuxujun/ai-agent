@@ -136,6 +136,7 @@ func testIntrospectionConfig() config.APIIntrospectionConfig {
 }
 
 func installTestIntrospector(t *testing.T, introspectionConfig config.APIIntrospectionConfig, requests *atomic.Int32, response func(*http.Request) (int, string)) {
+	resetAuthenticationFailures()
 	t.Helper()
 	client := &http.Client{Transport: jwtRoundTripFunc(func(req *http.Request) (*http.Response, error) {
 		if requests != nil {

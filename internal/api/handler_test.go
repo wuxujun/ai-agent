@@ -198,6 +198,7 @@ func (v *apiResumeVerifier) Finalize(context.Context, string, []multiagent.StepE
 func setupTestRouter(t *testing.T, st store.Store, eng *orchestrator.Engine) *gin.Engine {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
+	t.Cleanup(api.EnableTestPrincipal())
 	r := gin.New()
 	api.RegisterRoutes(r, st, eng, nil)
 	return r
@@ -320,6 +321,7 @@ func TestReadyRejectsInvalidTeamRouting(t *testing.T) {
 	}))
 	mc := metrics.NewCollector()
 	gin.SetMode(gin.TestMode)
+	t.Cleanup(api.EnableTestPrincipal())
 	r := gin.New()
 	api.RegisterRoutes(r, store.NewMemoryStore(), nil, mc)
 	w := httptest.NewRecorder()
@@ -361,6 +363,7 @@ func TestConfigReloadRejectsCrossConfigValidation(t *testing.T) {
 	beforeRevision := config.Revision()
 	mc := metrics.NewCollector()
 	gin.SetMode(gin.TestMode)
+	t.Cleanup(api.EnableTestPrincipal())
 	r := gin.New()
 	api.RegisterRoutes(r, store.NewMemoryStore(), nil, mc)
 	w := httptest.NewRecorder()
@@ -1078,6 +1081,7 @@ func TestCreateTaskEnforcesTenantTeamAllowlist(t *testing.T) {
 	st := store.NewMemoryStore()
 	mc := metrics.NewCollector()
 	gin.SetMode(gin.TestMode)
+	t.Cleanup(api.EnableTestPrincipal())
 	r := gin.New()
 	api.RegisterRoutes(r, st, nil, mc)
 
@@ -1164,6 +1168,7 @@ func TestCreateTaskCountsUnavailableDefaultTeam(t *testing.T) {
 	}))
 	mc := metrics.NewCollector()
 	gin.SetMode(gin.TestMode)
+	t.Cleanup(api.EnableTestPrincipal())
 	r := gin.New()
 	api.RegisterRoutes(r, store.NewMemoryStore(), nil, mc)
 	w := httptest.NewRecorder()
@@ -1198,6 +1203,7 @@ func TestTenantDefaultTeamOverridesGlobalDefault(t *testing.T) {
 	st := store.NewMemoryStore()
 	mc := metrics.NewCollector()
 	gin.SetMode(gin.TestMode)
+	t.Cleanup(api.EnableTestPrincipal())
 	r := gin.New()
 	api.RegisterRoutes(r, st, nil, mc)
 	w := httptest.NewRecorder()
@@ -1705,6 +1711,7 @@ func TestRunAllPreservesLLMRuntimeWithoutRequestCancellation(t *testing.T) {
 	}
 
 	gin.SetMode(gin.TestMode)
+	t.Cleanup(api.EnableTestPrincipal())
 	runtime := llmcore.NewDefaultRuntime(nil)
 	r := gin.New()
 	r.Use(func(c *gin.Context) {
@@ -2136,12 +2143,8 @@ func TestAuthMiddleware_FailClosed(t *testing.T) {
 	}))
 
 	st := store.NewMemoryStore()
-	r := setupTestRouter(t, st, nil)
-
-	// Temporarily switch mode to DebugMode so the test-bypass is not triggered.
-	originalMode := gin.Mode()
-	gin.SetMode(gin.DebugMode)
-	defer gin.SetMode(originalMode)
+	r := gin.New()
+	api.RegisterRoutes(r, st, nil, nil)
 
 	w := httptest.NewRecorder()
 	req, _ := http.NewRequest(http.MethodGet, "/api/tasks", nil)

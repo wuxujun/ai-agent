@@ -33,6 +33,7 @@ func recoveryServer(t *testing.T, st store.Store, bus *EventBus) *httptest.Serve
 	t.Helper()
 	h := &Handler{store: st}
 	gin.SetMode(gin.TestMode)
+	t.Cleanup(EnableTestPrincipal())
 	r := gin.New()
 	r.Use(AccessLogMiddleware(), RecoveryMiddleware(), ErrorMiddleware(), AuthMiddleware())
 	group := r.Group("/api/tasks")

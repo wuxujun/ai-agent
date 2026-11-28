@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"path"
@@ -51,6 +52,9 @@ type HarnessRefineConfig struct {
 }
 type Config struct {
 	API struct {
+		Console struct {
+			TokenCookieName string `mapstructure:"token_cookie_name"`
+		} `mapstructure:"console"`
 		TrustedProxies       []string                   `mapstructure:"trusted_proxies"`
 		Addr                 string                     `mapstructure:"addr"`
 		APIKey               string                     `mapstructure:"api_key"`
@@ -582,6 +586,7 @@ func setupViper() {
 	// Default values
 	viper.SetDefault("api.addr", "127.0.0.1:8080")
 	viper.SetDefault("api.api_key", "")
+	viper.SetDefault("api.console.token_cookie_name", "")
 	viper.SetDefault("api.trusted_proxies", []string{})
 	viper.SetDefault("api.auth.mode", "api_key")
 	viper.SetDefault("api.auth.require_tenant_workspace_root", false)
@@ -1699,6 +1704,11 @@ func isBrainProjectSlug(value string) bool {
 // LLM request. API keys are intentionally not required here because Ollama and
 // LiteLLM may run without authentication.
 func (c *Config) Validate() error {
+	if name := c.API.Console.TokenCookieName; name != "" {
+		if err := (&http.Cookie{Name: name, Value: "token"}).Valid(); err != nil {
+			return errors.New("api.console.token_cookie_name must be a valid cookie name")
+		}
+	}
 	if _, _, err := c.Tool.SQLQuery.Limits(); err != nil {
 		return err
 	}

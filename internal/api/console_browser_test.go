@@ -72,6 +72,7 @@ func TestConsoleBrowser(t *testing.T) {
 	introspection.CacheTTLSeconds = 0
 	t.Cleanup(config.OverrideForTesting(func(cfg *config.Config) {
 		cfg.API.APIKey = ""
+		cfg.API.Console.TokenCookieName = "UA_TOKEN"
 		cfg.API.Auth = config.APIAuthConfig{Mode: "introspection", Introspection: introspection, RequireTenantWorkspaceRoot: true}
 		cfg.API.Tenants = map[string]config.APITenantConfig{
 			"tenant-a": {WorkspaceRoot: workspace},

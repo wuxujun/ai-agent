@@ -57,6 +57,7 @@ func ownedStepFixture(t *testing.T, cleanup func(context.Context, orchestrator.S
 	p := &ownedStepPlanner{}
 	e := &orchestrator.Engine{Mode: orchestrator.ModeLegacy, Store: st, ExecutionAdmission: st, Planner: p}
 	gin.SetMode(gin.TestMode)
+	t.Cleanup(EnableTestPrincipal())
 	router := gin.New()
 	h := RegisterRoutes(router, st, e, nil)
 	t.Cleanup(h.Wait)

@@ -121,7 +121,7 @@ func recoveryParametersFixture(t *testing.T) (*Engine, *types.Task, *types.Durab
 	}
 	executor := &parameterRecoveryExecutor{}
 	engine := &Engine{Store: st, ApprovalCodec: codec, Executor: executor}
-	task := &types.Task{ID: "parameters-task", TenantID: "tenant-a", Status: types.StatusAwaitingApproval, MaxSteps: 10, ToolBudget: 10}
+	task := &types.Task{Workspace: "approval-workspace", ID: "parameters-task", TenantID: "tenant-a", Status: types.StatusAwaitingApproval, MaxSteps: 10, ToolBudget: 10}
 	if err := st.SaveFullTask(context.Background(), task); err != nil {
 		t.Fatal(err)
 	}
@@ -133,7 +133,9 @@ func recoveryParametersFixture(t *testing.T) (*Engine, *types.Task, *types.Durab
 	if err != nil {
 		t.Fatal(err)
 	}
-	approval := &types.DurableApproval{ID: "parameters-approval", TaskID: task.ID, TenantID: task.TenantID, ActionPayload: payload, Status: types.ApprovalPending, Request: types.ApprovalRequest{ID: "parameters-approval", TaskID: task.ID, Action: "write_file", RiskLevel: types.RiskLevelHigh}}
+	request := engine.BuildApprovalRequest(task, "write_file", map[string]any{"path": "original.txt", "content": "original"})
+	request.ID = "parameters-approval"
+	approval := &types.DurableApproval{ID: "parameters-approval", TaskID: task.ID, TenantID: task.TenantID, ActionPayload: payload, Status: types.ApprovalPending, Request: *request}
 	if err := st.CreateApproval(context.Background(), approval); err != nil {
 		t.Fatal(err)
 	}
@@ -176,11 +178,16 @@ func TestApprovalRecoveryRejectsInvalidArgumentsAndExhaustedBudget(t *testing.T)
 				t.Fatal(err)
 			}
 			got, err := e.RecoverApprovedApproval(t.Context(), task, approval, "owner")
-			if got || err == nil || executor.calls != 0 {
+			invalidParams := params != nil
+			if got || (!invalidParams && err == nil) || executor.calls != 0 {
 				t.Fatalf("recovered=%v err=%v calls=%d", got, err, executor.calls)
 			}
 			after, err := st.GetApproval(t.Context(), approval.ID, task.TenantID)
-			if err != nil || after.Status != types.ApprovalApproved {
+			wantStatus := types.ApprovalApproved
+			if invalidParams {
+				wantStatus = types.ApprovalRejected
+			}
+			if err != nil || after.Status != wantStatus {
 				t.Fatalf("consumed invalid approval: %+v %v", after, err)
 			}
 		})
@@ -254,7 +261,7 @@ func TestLiveApprovalRevalidatesReplacementBeforeExecutor(t *testing.T) {
 	}
 	task := &types.Task{ID: "invalid-live-approval", Status: types.StatusCreated, MaxSteps: 10, ToolBudget: 10}
 	err := engine.Next(t.Context(), task)
-	if err == nil || executor.calls != 0 {
+	if err != nil || executor.calls != 0 || len(task.Trace) == 0 {
 		t.Fatalf("invalid approved arguments executed: err=%v calls=%d", err, executor.calls)
 	}
 }

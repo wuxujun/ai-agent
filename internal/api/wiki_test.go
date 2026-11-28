@@ -69,6 +69,7 @@ func TestGetWikiPageEnforcesTenantSpaceAndReturnsMarkdown(t *testing.T) {
 		}
 	}))
 	gin.SetMode(gin.TestMode)
+	t.Cleanup(EnableTestPrincipal())
 	router := gin.New()
 	handler := RegisterRoutes(router, store.NewMemoryStore(), nil, nil)
 	runtime := &fakeWikiPageRuntime{document: wiki.Document{Title: "Page", Content: "# Page\n\nEvidence."}}
@@ -114,6 +115,7 @@ func TestGetWikiPageRoutesAuthorizedBrainSpaceToPinnedReader(t *testing.T) {
 		cfg.Brain.Enabled = true
 	}))
 	gin.SetMode(gin.TestMode)
+	t.Cleanup(EnableTestPrincipal())
 	router := gin.New()
 	h := RegisterRoutes(router, store.NewMemoryStore(), nil, nil)
 	ordinary := &fakeWikiPageRuntime{document: wiki.Document{Content: "ordinary"}}
@@ -142,6 +144,7 @@ func TestGetWikiPageRejectsBrainSpaceWhenDisabledOrCrossTenant(t *testing.T) {
 		cfg.Brain.Enabled = false
 	}))
 	gin.SetMode(gin.TestMode)
+	t.Cleanup(EnableTestPrincipal())
 	router := gin.New()
 	h := RegisterRoutes(router, store.NewMemoryStore(), nil, nil)
 	h.SetWikiReadinessChecker(&fakeWikiPageRuntime{})
@@ -167,6 +170,7 @@ func TestGetWikiPageRejectsOtherTenantBrainSpace(t *testing.T) {
 		cfg.Brain.Enabled = true
 	}))
 	gin.SetMode(gin.TestMode)
+	t.Cleanup(EnableTestPrincipal())
 	router := gin.New()
 	h := RegisterRoutes(router, store.NewMemoryStore(), nil, nil)
 	h.SetWikiReadinessChecker(&fakeWikiPageRuntime{})
@@ -187,6 +191,7 @@ func TestGetWikiPageRejectsUnsafeSlugsBeforeRead(t *testing.T) {
 		cfg.Wiki.DefaultSpace = "local"
 	}))
 	gin.SetMode(gin.TestMode)
+	t.Cleanup(EnableTestPrincipal())
 	router := gin.New()
 	handler := RegisterRoutes(router, store.NewMemoryStore(), nil, nil)
 	runtime := &fakeWikiPageRuntime{}
@@ -217,6 +222,7 @@ func TestGetWikiPageMapsUnavailableAndMissingPages(t *testing.T) {
 		cfg.Wiki.DefaultSpace = "local"
 	}))
 	gin.SetMode(gin.TestMode)
+	t.Cleanup(EnableTestPrincipal())
 	router := gin.New()
 	handler := RegisterRoutes(router, store.NewMemoryStore(), nil, nil)
 

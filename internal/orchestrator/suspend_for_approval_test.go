@@ -246,7 +246,7 @@ func TestSuspendForApprovalRejectionTracesFeedback(t *testing.T) {
 func TestSuspendForApprovalParametersModified(t *testing.T) {
 	st := &ctxAwareStore{}
 	engine := newSuspendEngine(st)
-	task := &types.Task{ID: "task-parameters-modified", Workspace: t.TempDir(), Goal: "test goal"}
+	task := &types.Task{ID: "task-parameters-modified", Workspace: "approval-workspace", Goal: "test goal"}
 
 	// Resolver goroutine that approves with modified parameters.
 	resolved := make(chan struct{})

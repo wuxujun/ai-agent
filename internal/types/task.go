@@ -113,10 +113,12 @@ type ApprovalRequest struct {
 }
 
 type ApprovalResult struct {
-	Approved   bool           `json:"approved"`
-	Message    string         `json:"message,omitempty"`
-	Parameters map[string]any `json:"parameters,omitempty"`
-	ActorID    string         `json:"actor_id,omitempty"`
+	OriginalParameterSummary []string       `json:"original_parameter_summary,omitempty"`
+	ModifiedParameterSummary []string       `json:"modified_parameter_summary,omitempty"`
+	Approved                 bool           `json:"approved"`
+	Message                  string         `json:"message,omitempty"`
+	Parameters               map[string]any `json:"parameters,omitempty"`
+	ActorID                  string         `json:"actor_id,omitempty"`
 }
 
 type Task struct {

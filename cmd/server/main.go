@@ -90,12 +90,18 @@ func main() {
 }
 
 func run() error {
+	if err := checkGinMode(); err != nil {
+		return err
+	}
 	// Load environment variables from .env file if available
 	if err := godotenv.Load(); err != nil {
 		// Fallback to parent directory search (e.g. if running from cmd/server)
 		_ = godotenv.Load("../../.env")
 	}
 
+	if err := checkGinMode(); err != nil {
+		return err
+	}
 	cfg := config.Get()
 
 	if err := configureLogger(cfg); err != nil {

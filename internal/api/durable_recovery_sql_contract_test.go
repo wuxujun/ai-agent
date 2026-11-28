@@ -110,7 +110,7 @@ func runDurableApprovalRecoverySQLContract(t *testing.T, open recoverySQLOpener)
 			if tc.name == "empty_replacement" {
 				awaitRecoverySQLSignal(t, done)
 				stored, approval := loadRecoverySQLCheckpoint(t, peer, taskID, approvalID)
-				if calls.Load() != 0 || events.Load() != 0 || approval.Status != types.ApprovalApproved || stored.Status != types.StatusAwaitingApproval || stored.ToolBudget != 10 {
+				if calls.Load() != 0 || events.Load() != 1 || approval.Status != types.ApprovalConsumed || stored.Status != types.StatusPaused || stored.ToolBudget != 10 {
 					t.Fatalf("empty replacement was executed/consumed: task=%+v approval=%+v calls=%d", stored, approval, calls.Load())
 				}
 				return
@@ -293,7 +293,7 @@ func seedRecoverySQLCheckpoint(t *testing.T, open recoverySQLOpener, parameters 
 	if err != nil {
 		t.Fatal(err)
 	}
-	task := &types.Task{ID: taskID, TenantID: "tenant-recovery", Goal: "recovery fixture", Status: types.StatusAwaitingApproval, StepCount: 1, MaxSteps: 10, ToolBudget: 10, Trace: recoverySQLInitialTrace()}
+	task := &types.Task{Workspace: "approval-workspace", ID: taskID, TenantID: "tenant-recovery", Goal: "recovery fixture", Status: types.StatusAwaitingApproval, StepCount: 1, MaxSteps: 10, ToolBudget: 10, Trace: recoverySQLInitialTrace()}
 	if err := seed.SaveFullTask(t.Context(), task); err != nil {
 		t.Fatal(err)
 	}
@@ -306,7 +306,7 @@ func seedRecoverySQLCheckpoint(t *testing.T, open recoverySQLOpener, parameters 
 		t.Fatal(err)
 	}
 	approval := &types.DurableApproval{ID: approvalID, TaskID: taskID, TenantID: task.TenantID, ActionPayload: payload, Status: types.ApprovalPending,
-		Request: types.ApprovalRequest{ID: approvalID, TaskID: taskID, Action: "write_file", RiskLevel: types.RiskLevelHigh},
+		Request: types.ApprovalRequest{Workspace: task.Workspace, ID: approvalID, TaskID: taskID, Action: "write_file", RiskLevel: types.RiskLevelHigh},
 	}
 	if err := seed.CreateApproval(t.Context(), approval); err != nil {
 		t.Fatal(err)

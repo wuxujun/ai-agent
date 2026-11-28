@@ -160,6 +160,7 @@ func (e *Engine) PersistApprovalResolution(ctx context.Context, taskID, approval
 	if record.Status != types.ApprovalPending {
 		return &request, true, false, nil
 	}
+	result = ReviewApprovalResult(&request, result)
 	// Empty replacement parameters and absent parameters have different
 	// approval semantics. Override ApprovalResult's omitempty field so the
 	// durable representation preserves {} instead of restoring old arguments.
@@ -268,6 +269,24 @@ func (e *Engine) consumeDurableApproval(ctx context.Context, task *types.Task, a
 			return err
 		}
 	}
+	if record.Status == types.ApprovalApproved && !result.Approved {
+		raw, err := json.Marshal(result)
+		if err != nil {
+			return err
+		}
+		sealed, err := e.ApprovalCodec.Encrypt(raw)
+		if err != nil {
+			return err
+		}
+		consumed, err := durableStore.TransitionApproval(ctx, approvalID, tenantID, record.Version, types.ApprovalApproved, types.ApprovalConsumed, sealed)
+		if err != nil {
+			return err
+		}
+		if !consumed {
+			return errors.New("approval rejection lost persistence race")
+		}
+		return nil
+	}
 	if record.Status != want {
 		return fmt.Errorf("approval has status %s, expected %s", record.Status, want)
 	}
@@ -350,6 +369,11 @@ func (e *Engine) RecoverApprovedApproval(ctx context.Context, task *types.Task, 
 	}
 	if err := planner.ValidateToolArguments(action.Action, action.Parameters); err != nil {
 		return false, fmt.Errorf("validate approved action: %w", err)
+	}
+	if resolution.Parameters != nil {
+		if err := tools.ValidateApprovalPolicy(task.Workspace, action.Action, action.Parameters); err != nil {
+			return false, errors.New("approved replacement parameters rejected by policy")
+		}
 	}
 	tokens := 0
 	for _, trace := range task.Trace {
@@ -586,6 +610,16 @@ func (e *Engine) SuspendForApproval(ctx context.Context, task *types.Task, actio
 	resumeExecutionTimeout()
 	if err := executionLeaseError(ctx); err != nil {
 		return false, nil, err
+	}
+	res = ReviewApprovalResult(approval, res)
+	if res.Parameters != nil {
+		task.Trace = append(task.Trace, types.StepTrace{
+			Step: task.StepCount + 1, Action: "approval_parameter_review",
+			Evidence: []types.Evidence{{Path: "approval", Query: "parameter_change", Lines: []string{
+				"original: " + strings.Join(res.OriginalParameterSummary, "; "),
+				"modified: " + strings.Join(res.ModifiedParameterSummary, "; "),
+			}}},
+		})
 	}
 	consumeCtx, consumeCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	consumeErr := e.consumeDurableApproval(consumeCtx, task, approvalID, res)

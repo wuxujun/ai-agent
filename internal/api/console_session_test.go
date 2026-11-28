@@ -18,6 +18,7 @@ func TestCreateConsoleSession_UATokenCookie(t *testing.T) {
 	introspection := testIntrospectionConfig()
 	introspection.CacheTTLSeconds = 0
 	t.Cleanup(config.OverrideForTesting(func(cfg *config.Config) {
+		cfg.API.Console.TokenCookieName = "UA_TOKEN"
 		cfg.API.Auth = config.APIAuthConfig{Mode: "introspection", Introspection: introspection}
 		cfg.API.Tenants = map[string]config.APITenantConfig{"tenant-a": {}}
 	}))
@@ -143,5 +144,35 @@ func TestConsoleAssets_SecurityHeadersAndKnownFiles(t *testing.T) {
 	router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/assets/console/unknown.js", nil))
 	if response.Code != http.StatusNotFound {
 		t.Fatalf("unknown asset status = %d", response.Code)
+	}
+}
+
+func TestDeleteConsoleSessionRequiresNonemptyCSRF(t *testing.T) {
+	t.Setenv("AI_AGENT_CONSOLE_SESSION_KEY", base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x67}, 32)))
+	encoded, err := encryptConsoleSession(consoleSession{Token: "token", TenantID: "tenant-a", CSRFToken: "csrf", ExpiresAt: time.Now().Add(time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := gin.New()
+	r.DELETE("/console/session", deleteConsoleSession)
+	for _, csrf := range []string{"", "wrong", "csrf"} {
+		req := httptest.NewRequest("DELETE", "/console/session", nil)
+		req.AddCookie(&http.Cookie{Name: consoleCookieName, Value: encoded})
+		req.Header.Set("X-Console-CSRF", csrf)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		want := 403
+		if csrf == "csrf" {
+			want = 204
+		}
+		if w.Code != want {
+			t.Fatalf("status=%d want=%d", w.Code, want)
+		}
+		if want == 403 && len(w.Result().Cookies()) != 0 {
+			t.Fatal("CSRF failure cleared session")
+		}
+	}
+	if validConsoleCSRF("", "") {
+		t.Fatal("empty CSRF values accepted")
 	}
 }
