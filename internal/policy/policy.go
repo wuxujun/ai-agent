@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -232,14 +233,72 @@ func validateHTTPURL(raw string) error {
 	return nil
 }
 
+var blockedIPv4Prefixes = [...]netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("10.0.0.0/8"),
+	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("127.0.0.0/8"),
+	netip.MustParsePrefix("169.254.0.0/16"),
+	netip.MustParsePrefix("172.16.0.0/12"),
+	netip.MustParsePrefix("192.0.0.0/24"),
+	netip.MustParsePrefix("192.0.2.0/24"),
+	netip.MustParsePrefix("192.88.99.0/24"),
+	netip.MustParsePrefix("192.168.0.0/16"),
+	netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("198.51.100.0/24"),
+	netip.MustParsePrefix("203.0.113.0/24"),
+	netip.MustParsePrefix("224.0.0.0/4"),
+	netip.MustParsePrefix("240.0.0.0/4"),
+	netip.MustParsePrefix("255.255.255.255/32"),
+}
+
+var (
+	nat64Prefix         = netip.MustParsePrefix("64:ff9b::/96")
+	sixToFourPrefix     = netip.MustParsePrefix("2002::/16")
+	blockedIPv6Prefixes = [...]netip.Prefix{
+		netip.MustParsePrefix("::/128"),
+		netip.MustParsePrefix("::1/128"),
+		nat64Prefix,
+		netip.MustParsePrefix("64:ff9b:1::/48"),
+		netip.MustParsePrefix("100::/64"),
+		netip.MustParsePrefix("2001::/23"),
+		netip.MustParsePrefix("2001:db8::/32"),
+		sixToFourPrefix,
+		netip.MustParsePrefix("fc00::/7"),
+		netip.MustParsePrefix("fe80::/10"),
+		netip.MustParsePrefix("ff00::/8"),
+	}
+)
+
 func isBlockedIP(ip net.IP) bool {
-	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() ||
-		ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() {
+	addr, ok := netip.AddrFromSlice(ip)
+	if !ok {
 		return true
 	}
-	// Block IPv4 carrier-grade NAT range 100.64.0.0/10 as a precaution.
-	if v4 := ip.To4(); v4 != nil && v4[0] == 100 && v4[1] >= 64 && v4[1] <= 127 {
-		return true
+	addr = addr.Unmap()
+	v4 := addr
+	if addr.Is6() {
+		bytes := addr.As16()
+		switch {
+		case nat64Prefix.Contains(addr):
+			v4 = netip.AddrFrom4([4]byte{bytes[12], bytes[13], bytes[14], bytes[15]})
+		case sixToFourPrefix.Contains(addr):
+			v4 = netip.AddrFrom4([4]byte{bytes[2], bytes[3], bytes[4], bytes[5]})
+		}
+	}
+	if v4.Is4() {
+		for _, prefix := range blockedIPv4Prefixes {
+			if prefix.Contains(v4) {
+				return true
+			}
+		}
+	}
+	// Reserved IPv6 transition ranges remain blocked even if their embedded
+	// IPv4 address is public.
+	for _, prefix := range blockedIPv6Prefixes {
+		if prefix.Contains(addr) {
+			return true
+		}
 	}
 	return false
 }
