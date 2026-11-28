@@ -4,6 +4,7 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -117,6 +118,10 @@ func consoleLoopbackAddress(address string) bool {
 
 func createConsoleSession(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
+	if !beginAuthentication(c) {
+		return
+	}
+	defer finishAuthentication(c)
 	if !sameOriginRequest(c) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "invalid request origin"})
 		return
@@ -128,9 +133,10 @@ func createConsoleSession(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "JSON token is required"})
 		return
 	}
+	cfg := config.Get()
 	token := strings.TrimSpace(body.Token)
-	if token == "" {
-		cookie, err := c.Cookie("UA_TOKEN")
+	if token == "" && cfg.API.Console.TokenCookieName != "" {
+		cookie, err := c.Cookie(cfg.API.Console.TokenCookieName)
 		if err == nil {
 			token = strings.TrimSpace(cookie)
 		}
@@ -139,7 +145,6 @@ func createConsoleSession(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid token length"})
 		return
 	}
-	cfg := config.Get()
 	authMode := strings.ToLower(strings.TrimSpace(cfg.API.Auth.Mode))
 	if authMode != "jwt" && authMode != "introspection" && authMode != "hybrid" {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "console requires Bearer authentication"})
@@ -199,7 +204,7 @@ func deleteConsoleSession(c *gin.Context) {
 		return
 	}
 	session, err := readConsoleSession(c)
-	if err == nil && c.GetHeader("X-Console-CSRF") != session.CSRFToken {
+	if err == nil && !validConsoleCSRF(c.GetHeader("X-Console-CSRF"), session.CSRFToken) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "invalid CSRF token"})
 		return
 	}
@@ -221,7 +226,7 @@ func ConsoleSessionMiddleware() gin.HandlerFunc {
 			return
 		}
 		if c.Request.Method != http.MethodGet && c.Request.Method != http.MethodHead && c.Request.Method != http.MethodOptions {
-			if !sameOriginRequest(c) || c.GetHeader("X-Console-CSRF") != session.CSRFToken {
+			if !sameOriginRequest(c) || !validConsoleCSRF(c.GetHeader("X-Console-CSRF"), session.CSRFToken) {
 				c.JSON(http.StatusForbidden, gin.H{"error": "invalid console CSRF token"})
 				c.Abort()
 				return
@@ -231,4 +236,8 @@ func ConsoleSessionMiddleware() gin.HandlerFunc {
 		c.Header("Cache-Control", "no-store")
 		c.Next()
 	}
+}
+
+func validConsoleCSRF(actual, expected string) bool {
+	return actual != "" && expected != "" && subtle.ConstantTimeCompare([]byte(actual), []byte(expected)) == 1
 }

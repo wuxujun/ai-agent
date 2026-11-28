@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"runtime/debug"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -28,6 +29,9 @@ type Principal struct {
 	Admin    bool
 	ActorID  string
 }
+
+// testPrincipal is assigned only by test code; Gin mode never grants identity.
+var testPrincipal atomic.Pointer[Principal]
 
 const principalKey = "authenticated_principal"
 
@@ -180,6 +184,10 @@ func validRequestID(value string) bool {
 
 func AuthMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
+		if !beginAuthentication(c) {
+			return
+		}
+		defer finishAuthentication(c)
 		cfg := config.Get()
 		authMode := strings.ToLower(strings.TrimSpace(cfg.API.Auth.Mode))
 		if authMode == "" {
@@ -189,19 +197,12 @@ func AuthMiddleware() gin.HandlerFunc {
 		bearerEnabled := authMode == "jwt" || authMode == "introspection" || authMode == "hybrid"
 		xAPIKey := strings.TrimSpace(c.GetHeader("X-API-Key"))
 		bearerToken := bearerCredential(c.GetHeader("Authorization"))
-		if gin.Mode() == gin.TestMode && xAPIKey == "" && bearerToken == "" && !hasConfiguredAPIKey(cfg) {
-			principal := Principal{TenantID: "default", Admin: true, ActorID: "test-default"}
-			setPrincipal(c, principal)
+		if principal := testPrincipal.Load(); principal != nil && xAPIKey == "" && bearerToken == "" && !hasConfiguredAPIKey(cfg) {
+			setPrincipal(c, *principal)
 			c.Next()
 			return
 		}
 		if apiKeyEnabled && !bearerEnabled && !hasConfiguredAPIKey(cfg) {
-			if gin.Mode() == gin.TestMode {
-				principal := Principal{TenantID: "default", Admin: true, ActorID: "test-default"}
-				setPrincipal(c, principal)
-				c.Next()
-				return
-			}
 			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "API key is unset; authentication disabled. Failing closed."})
 			c.Abort()
 			return

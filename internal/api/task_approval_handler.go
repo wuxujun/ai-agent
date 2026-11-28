@@ -1,9 +1,12 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"time"
 
@@ -38,16 +41,66 @@ func (h *Handler) resolveTaskApproval(c *gin.Context, approved bool) {
 	}
 
 	var body approvalAction
-	// Best-effort decode: an empty/malformed body is fine — we'll fall back to
-	// the single-pending lookup. ShouldBindBodyWith would be stricter but
-	// changes semantics for callers that omit the body.
-	_ = c.ShouldBindJSON(&body)
+	// Distinguish an absent body from invalid nonempty input, including
+	// chunked requests whose Content-Length is unknown.
+	if c.Request.Body != nil && c.Request.Body != http.NoBody {
+		data, err := io.ReadAll(c.Request.Body)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid approval JSON"})
+			return
+		}
+		if len(data) > 0 {
+			if bytes.Equal(bytes.TrimSpace(data), []byte("null")) || json.Unmarshal(data, &body) != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "invalid approval JSON"})
+				return
+			}
+		}
+	}
 
 	result := types.ApprovalResult{
 		Approved:   approved,
 		Message:    body.Message,
 		Parameters: body.Parameters,
 		ActorID:    principalFromGin(c).ActorID,
+	}
+
+	var review *types.ApprovalRequest
+	if body.ApprovalID != "" {
+		review, _ = orchestrator.GetApprovalByID(body.ApprovalID)
+	} else {
+		pending := orchestrator.ListPendingApprovals(taskID)
+		if len(pending) == 1 {
+			review = pending[0]
+		}
+	}
+	if review == nil && h.engine != nil {
+		if durable, ok := h.store.(store.DurableApprovalStore); ok {
+			task, err := h.store.GetTask(c.Request.Context(), taskID)
+			if err != nil {
+				c.JSON(500, gin.H{"error": "cannot read approval task"})
+				return
+			}
+			tenant := task.TenantID
+			if tenant == "" {
+				tenant = "default"
+			}
+			records, err := durable.ListTaskApprovals(c.Request.Context(), taskID, tenant, types.ApprovalPending)
+			if err != nil {
+				c.JSON(500, gin.H{"error": "cannot read approvals"})
+				return
+			}
+			for _, record := range records {
+				if body.ApprovalID == record.ID || (body.ApprovalID == "" && len(records) == 1) {
+					request := record.Request
+					review = &request
+					break
+				}
+			}
+		}
+	}
+	if review != nil && review.TaskID == taskID {
+		result = orchestrator.ReviewApprovalResult(review, result)
+		approved = result.Approved
 	}
 
 	if body.ApprovalID != "" {

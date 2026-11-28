@@ -31,6 +31,7 @@ var (
 type cachedIntrospection struct {
 	identity bearerIdentity
 	expires  time.Time
+	failure  error
 }
 
 type introspectionVerifier struct {
@@ -70,11 +71,24 @@ func introspectorFor(introspectionConfig config.APIIntrospectionConfig) *introsp
 	return verifier
 }
 
-func (v *introspectionVerifier) verify(ctx context.Context, rawToken string) (bearerIdentity, error) {
+func (v *introspectionVerifier) verify(ctx context.Context, rawToken string) (identity bearerIdentity, verifyErr error) {
 	tokenHash := sha256.Sum256([]byte(rawToken))
-	if identity, ok := v.cachedIdentity(tokenHash); ok {
-		return identity, nil
+	if entry, ok := v.cachedResult(tokenHash); ok {
+		return entry.identity, entry.failure
 	}
+	defer func() {
+		if verifyErr != nil {
+			v.mu.Lock()
+			defer v.mu.Unlock()
+			if v.cache == nil {
+				v.cache = make(map[[sha256.Size]byte]cachedIntrospection)
+			}
+			if len(v.cache) >= maxIntrospectionCacheEntries {
+				v.evictCacheEntryLocked()
+			}
+			v.cache[tokenHash] = cachedIntrospection{failure: verifyErr, expires: time.Now().Add(30 * time.Second)}
+		}
+	}()
 
 	requestCtx, cancel := context.WithTimeout(ctx, time.Duration(v.config.TimeoutSeconds)*time.Second)
 	defer cancel()
@@ -129,7 +143,7 @@ func (v *introspectionVerifier) verify(ctx context.Context, rawToken string) (be
 	if !validExpiration || (v.config.RequireExpiration && !hasExpiration) || (hasExpiration && !expiresAt.After(time.Now())) {
 		return bearerIdentity{}, errInvalidCredential
 	}
-	identity := bearerIdentity{TenantID: tenantID, ActorID: "tenant:" + tenantID}
+	identity = bearerIdentity{TenantID: tenantID, ActorID: "tenant:" + tenantID}
 	if v.config.SubjectClaim != "" {
 		subject, ok := introspectionClaim(claims, v.config.SubjectClaim).(string)
 		identity.ActorID = personalActorID("introspection", tenantID, subject)
@@ -215,21 +229,18 @@ func introspectionExpiration(raw any) (time.Time, bool, bool) {
 	return time.Unix(seconds, 0), true, true
 }
 
-func (v *introspectionVerifier) cachedIdentity(tokenHash [sha256.Size]byte) (bearerIdentity, bool) {
-	if v.config.CacheTTLSeconds <= 0 {
-		return bearerIdentity{}, false
-	}
+func (v *introspectionVerifier) cachedResult(tokenHash [sha256.Size]byte) (cachedIntrospection, bool) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	entry, ok := v.cache[tokenHash]
 	if !ok {
-		return bearerIdentity{}, false
+		return cachedIntrospection{}, false
 	}
 	if !time.Now().Before(entry.expires) {
 		delete(v.cache, tokenHash)
-		return bearerIdentity{}, false
+		return cachedIntrospection{}, false
 	}
-	return entry.identity, true
+	return entry, true
 }
 
 func (v *introspectionVerifier) cacheIdentity(tokenHash [sha256.Size]byte, identity bearerIdentity, tokenExpiration time.Time, hasExpiration bool) {
