@@ -32,7 +32,7 @@ func sqlSecurityFixture(t *testing.T, path string, value int) *sql.DB {
 }
 
 func TestSQLSecurityRejectsUnsafeExecution(t *testing.T) {
-	w := t.TempDir()
+	w := patchWorkspace(t)
 	db := sqlSecurityFixture(t, filepath.Join(w, "probe.db"), 7)
 	outside := filepath.Join(t.TempDir(), "outside.db")
 	sqlSecurityFixture(t, outside, 99)
@@ -64,7 +64,7 @@ func TestSQLSecurityRejectsUnsafeExecution(t *testing.T) {
 }
 
 func TestSQLSecurityLiteralFilenameCannotRedirect(t *testing.T) {
-	root := t.TempDir()
+	root := patchWorkspace(t)
 	w := filepath.Join(root, "workspace")
 	if err := os.Mkdir(w, 0700); err != nil {
 		t.Fatal(err)
@@ -82,7 +82,7 @@ func TestSQLSecurityLiteralFilenameCannotRedirect(t *testing.T) {
 }
 
 func TestSQLSecurityMissingAndInvalidPaths(t *testing.T) {
-	w := t.TempDir()
+	w := patchWorkspace(t)
 	db := sqlSecurityFixture(t, filepath.Join(w, "probe.db"), 7)
 	if err := os.Mkdir(filepath.Join(w, "subdir"), 0700); err != nil {
 		t.Fatal(err)
@@ -120,7 +120,7 @@ func TestSQLSecurityMissingAndInvalidPaths(t *testing.T) {
 }
 
 func TestSQLSecuritySQLiteDialect(t *testing.T) {
-	w := t.TempDir()
+	w := patchWorkspace(t)
 	sqlSecurityFixture(t, filepath.Join(w, "probe.db"), 7)
 	for _, query := range []string{
 		"SELECT/**/1", "SELECT-- comment\n1", `SELECT 'path\' AS value`,
@@ -147,7 +147,7 @@ func TestSQLSecuritySQLiteDialect(t *testing.T) {
 }
 
 func TestSQLSecurityConnectionEnforcesReadOnly(t *testing.T) {
-	w := t.TempDir()
+	w := patchWorkspace(t)
 	path := filepath.Join(w, "probe.db")
 	fixture := sqlSecurityFixture(t, path, 7)
 	db, err := openReadOnlySQLite(path)
@@ -191,7 +191,7 @@ func TestSQLSecurityConnectionEnforcesReadOnly(t *testing.T) {
 }
 
 func TestSQLSecurityDefaultPathAndOrdinaryResults(t *testing.T) {
-	w := t.TempDir()
+	w := patchWorkspace(t)
 	if err := os.Mkdir(filepath.Join(w, "data"), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -214,7 +214,7 @@ func TestSQLSecurityDefaultPathAndOrdinaryResults(t *testing.T) {
 }
 
 func TestSQLSecurityIterationErrorAndCancellation(t *testing.T) {
-	w := t.TempDir()
+	w := patchWorkspace(t)
 	sqlSecurityFixture(t, filepath.Join(w, "probe.db"), 7)
 	result, err := (&SQLQueryTool{}).Execute(context.Background(), w, map[string]any{"path": "probe.db", "query": "SELECT 1 AS value UNION ALL SELECT abs(-9223372036854775808)"})
 	if err == nil || result != nil {
@@ -229,7 +229,7 @@ func TestSQLSecurityIterationErrorAndCancellation(t *testing.T) {
 }
 
 func TestSQLSecurityOutputBudget(t *testing.T) {
-	w := t.TempDir()
+	w := patchWorkspace(t)
 	sqlSecurityFixture(t, filepath.Join(w, "probe.db"), 7)
 	queries := map[string]string{
 		"cell":       "SELECT hex(zeroblob(524288)) AS payload",

@@ -520,13 +520,56 @@ var (
 
 type ReloadValidator func(*Config) error
 
+// ReloadPreparer validates runtime state without publishing it and returns an
+// infallible commit. Commits run only after all validation and logging succeed.
+type ReloadPreparer func(*Config) (func(), error)
+
 var ErrCrossConfigValidation = errors.New("cross-config validation failed")
 var ErrRestartRequired = errors.New("configuration change requires restart")
 
 var (
 	reloadValidatorsMu sync.RWMutex
 	reloadValidators   = make(map[string]ReloadValidator)
+	reloadPreparers    = make(map[string]ReloadPreparer)
 )
+
+func RegisterReloadPreparer(name string, prepare ReloadPreparer) func() {
+	name = strings.TrimSpace(name)
+	if name == "" || prepare == nil {
+		return func() {}
+	}
+	reloadValidatorsMu.Lock()
+	reloadPreparers[name] = prepare
+	reloadValidatorsMu.Unlock()
+	return func() {
+		reloadValidatorsMu.Lock()
+		delete(reloadPreparers, name)
+		reloadValidatorsMu.Unlock()
+	}
+}
+
+func prepareReloadCandidate(candidate *Config) ([]func(), error) {
+	reloadValidatorsMu.RLock()
+	names := make([]string, 0, len(reloadPreparers))
+	preparers := make(map[string]ReloadPreparer, len(reloadPreparers))
+	for name, prepare := range reloadPreparers {
+		names = append(names, name)
+		preparers[name] = prepare
+	}
+	reloadValidatorsMu.RUnlock()
+	sort.Strings(names)
+	var commits []func()
+	for _, name := range names {
+		commit, err := preparers[name](candidate)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", name, err)
+		}
+		if commit != nil {
+			commits = append(commits, commit)
+		}
+	}
+	return commits, nil
+}
 
 // RegisterReloadValidator adds a cross-package validation hook for candidate
 // hot-reload snapshots. The returned function unregisters the hook.
@@ -1043,6 +1086,10 @@ func Reload() (*Config, []string, error) {
 	if err := validateRestartRequiredReload(globalConfig, newCfg); err != nil {
 		return nil, nil, fmt.Errorf("config reload: %w", err)
 	}
+	commits, err := prepareReloadCandidate(newCfg)
+	if err != nil {
+		return nil, nil, fmt.Errorf("config reload: %w: %v", ErrCrossConfigValidation, err)
+	}
 
 	// Build logger outputs before publishing the candidate. Configure retains the
 	// previous handler if any output cannot be opened. All reload entry points
@@ -1051,6 +1098,9 @@ func Reload() (*Config, []string, error) {
 		if err := ConfigureLogging(newCfg); err != nil {
 			return nil, nil, fmt.Errorf("config reload: configure logging: %w", err)
 		}
+	}
+	for _, commit := range commits {
+		commit()
 	}
 	changes := applyReloadedConfig(newCfg)
 

@@ -103,6 +103,11 @@ func run() error {
 		return err
 	}
 	cfg := config.Get()
+	unregisterProtection, err := configureServiceProtection(cfg)
+	if err != nil {
+		return fmt.Errorf("initialize service data protection: %w", err)
+	}
+	defer unregisterProtection()
 
 	if err := configureLogger(cfg); err != nil {
 		return fmt.Errorf("initialize file logging: %w", err)

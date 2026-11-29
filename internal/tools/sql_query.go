@@ -75,6 +75,9 @@ func (t *SQLQueryTool) Validate(params map[string]any) error {
 }
 
 func (t *SQLQueryTool) Execute(ctx context.Context, workspace string, params map[string]interface{}) (*ToolResult, error) {
+	if err := policy.ValidateWorkspace(workspace); err != nil {
+		return nil, fmt.Errorf("sql_query policy violation: %w", err)
+	}
 	// Not every caller goes through planner validation.
 	if err := t.Validate(params); err != nil {
 		return nil, err

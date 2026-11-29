@@ -71,6 +71,10 @@ var blockedSystemPaths = []string{
 //     Both cwd and the workspace root are symlink-resolved before comparison,
 //     so a symlink-based cwd cannot be used to widen the allowed zone.
 func ValidateWorkspace(root string) error {
+	return validateWorkspace(root, protectedPaths.Load())
+}
+
+func validateWorkspace(root string, protection *ProtectedPaths) error {
 	cleanRaw := filepath.Clean(root)
 	if cleanRaw == "." {
 		return errors.New("workspace too broad: must not be the current directory")
@@ -130,6 +134,16 @@ func ValidateWorkspace(root string) error {
 
 	if eval != cwd && !strings.HasPrefix(eval, cwd+string(filepath.Separator)) {
 		return errors.New("workspace escapes application root directory")
+	}
+	if eval == cwd {
+		return errors.New("workspace too broad: resolves to current directory")
+	}
+	if protection != nil {
+		for _, path := range protection.paths {
+			if pathWithin(path, eval) || pathWithin(eval, path) {
+				return errors.New("workspace overlaps a protected service data directory")
+			}
+		}
 	}
 
 	return nil
@@ -342,6 +356,13 @@ func ValidateReadPath(workspace, target string) error {
 		return fmt.Errorf("target symlink resolution failed: %w", err)
 	}
 	t := filepath.Clean(tReal)
+	if protection := protectedPaths.Load(); protection != nil {
+		for _, path := range protection.paths {
+			if pathWithin(path, t) {
+				return errors.New("target is inside a protected service data directory")
+			}
+		}
+	}
 
 	// Containment check: t must equal w or be a child of w.
 	if t != w && !strings.HasPrefix(t, w+string(filepath.Separator)) {

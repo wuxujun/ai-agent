@@ -3,7 +3,9 @@ package tools_test
 import (
 	"context"
 	"database/sql"
+	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -15,6 +17,15 @@ import (
 // Exercise the planner -> registered middleware -> executor trace contract,
 // including the evidence that survives middleware observation truncation.
 func TestSQLQueryPlannerExecutorContract(t *testing.T) {
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TMPDIR", cwd)
+	if runtime.GOOS == "windows" {
+		t.Setenv("TMP", cwd)
+		t.Setenv("TEMP", cwd)
+	}
 	w := t.TempDir()
 	db, err := sql.Open("sqlite", filepath.Join(w, "probe.db"))
 	if err != nil {

@@ -14,7 +14,7 @@ import (
 )
 
 func TestSQLQueryReplaceFunction(t *testing.T) {
-	w := t.TempDir()
+	w := patchWorkspace(t)
 	sqlSecurityFixture(t, filepath.Join(w, "probe.db"), 7)
 	result, err := (&SQLQueryTool{}).Execute(context.Background(), w, map[string]any{"path": "probe.db", "query": "SELECT replace('ab','a','x') AS value"})
 	if err != nil {
@@ -27,7 +27,7 @@ func TestSQLQueryReplaceFunction(t *testing.T) {
 
 func TestSQLQueryIndependentTimeout(t *testing.T) {
 	t.Cleanup(config.OverrideForTesting(func(c *config.Config) { c.Tool.SQLQuery.TimeoutSeconds = 1 }))
-	w := t.TempDir()
+	w := patchWorkspace(t)
 	sqlSecurityFixture(t, filepath.Join(w, "probe.db"), 7)
 	start := time.Now()
 	_, err := (&SQLQueryTool{}).Execute(context.Background(), w, map[string]any{"path": "probe.db", "query": "WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM c) SELECT sum(n) FROM c"})
@@ -40,7 +40,7 @@ func TestSQLQueryIndependentTimeout(t *testing.T) {
 }
 
 func TestSQLQueryMemoryLimit(t *testing.T) {
-	w := t.TempDir()
+	w := patchWorkspace(t)
 	sqlSecurityFixture(t, filepath.Join(w, "probe.db"), 7)
 	for _, query := range []string{"SELECT length(zeroblob(500000000))", "SELECT length(randomblob(500000000))", "SELECT length(CAST(zeroblob(40000000) AS TEXT) || CAST(zeroblob(40000000) AS TEXT))"} {
 		if _, err := (&SQLQueryTool{}).Execute(context.Background(), w, map[string]any{"path": "probe.db", "query": query}); err == nil {
@@ -52,7 +52,7 @@ func TestSQLQueryMemoryLimit(t *testing.T) {
 }
 
 func TestSQLQueryPinnedFileSurvivesPathReplacement(t *testing.T) {
-	w := t.TempDir()
+	w := patchWorkspace(t)
 	path := filepath.Join(w, "probe.db")
 	fixture := sqlSecurityFixture(t, path, 7)
 	if err := fixture.Close(); err != nil {
@@ -81,7 +81,7 @@ func TestSQLQueryPinnedFileSurvivesPathReplacement(t *testing.T) {
 }
 
 func TestSQLQueryConnectionPragmas(t *testing.T) {
-	w := t.TempDir()
+	w := patchWorkspace(t)
 	path := filepath.Join(w, "probe.db")
 	sqlSecurityFixture(t, path, 7)
 	db, err := openReadOnlySQLite(path)
@@ -114,7 +114,7 @@ func TestSQLQueryConnectionPragmas(t *testing.T) {
 }
 
 func TestSQLQueryRejectsWAL(t *testing.T) {
-	w := t.TempDir()
+	w := patchWorkspace(t)
 	path := filepath.Join(w, "probe.db")
 	fixture := sqlSecurityFixture(t, path, 7)
 	if _, err := fixture.Exec("PRAGMA journal_mode=WAL"); err != nil {
@@ -127,7 +127,7 @@ func TestSQLQueryRejectsWAL(t *testing.T) {
 
 func TestSQLQueryUsesShorterToolTimeout(t *testing.T) {
 	t.Cleanup(config.OverrideForTesting(func(c *config.Config) { c.Tool.SQLQuery.TimeoutSeconds = 10; c.Tool.TimeoutSeconds = 1 }))
-	w := t.TempDir()
+	w := patchWorkspace(t)
 	sqlSecurityFixture(t, filepath.Join(w, "probe.db"), 7)
 	start := time.Now()
 	_, err := (&SQLQueryTool{}).Execute(context.Background(), w, map[string]any{"path": "probe.db", "query": "WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM c) SELECT sum(n) FROM c"})
@@ -137,7 +137,7 @@ func TestSQLQueryUsesShorterToolTimeout(t *testing.T) {
 }
 
 func TestSQLQueryRejectsExtensionsAndWrites(t *testing.T) {
-	w := t.TempDir()
+	w := patchWorkspace(t)
 	sqlSecurityFixture(t, filepath.Join(w, "probe.db"), 7)
 	for _, query := range []string{"SELECT load_extension('x')", "INSERT INTO items VALUES(8)", "WITH c AS (SELECT 8) INSERT INTO items SELECT * FROM c", "REPLACE INTO items VALUES(8)"} {
 		if _, err := (&SQLQueryTool{}).Execute(context.Background(), w, map[string]any{"path": "probe.db", "query": query}); err == nil {
@@ -153,7 +153,7 @@ func TestSQLQueryNoRetries(t *testing.T) {
 }
 
 func TestSQLQueryOpenRejectsSymlink(t *testing.T) {
-	w := t.TempDir()
+	w := patchWorkspace(t)
 	outside := filepath.Join(t.TempDir(), "outside.db")
 	sqlSecurityFixture(t, outside, 99)
 	link := filepath.Join(w, "link.db")
