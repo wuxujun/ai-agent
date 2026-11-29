@@ -10,6 +10,7 @@ import (
 
 	"github.com/wuxujun/ai-agent/internal/llm"
 	"github.com/wuxujun/ai-agent/internal/sanitize"
+	"github.com/wuxujun/ai-agent/internal/tools"
 	"github.com/wuxujun/ai-agent/internal/types"
 )
 
@@ -93,7 +94,7 @@ func ShouldCheck(task *types.Task) bool {
 		return false
 	}
 	for _, trace := range task.Trace {
-		if types.IsExternalAction(trace.Action) || trace.Action == types.TraceActionEvidenceConflict || trace.Action == types.TraceActionSourceCredibility || trace.Action == "citation_verify" {
+		if tools.IsExternalTool(trace.Action) || trace.Action == types.TraceActionEvidenceConflict || trace.Action == types.TraceActionSourceCredibility || trace.Action == "citation_verify" {
 			return true
 		}
 	}
@@ -166,7 +167,7 @@ func evidenceCatalog(task *types.Task) []source {
 		if trace.Action == TraceAction {
 			continue
 		}
-		if strings.TrimSpace(trace.Observation) != "" && (types.IsExternalAction(trace.Action) || trace.Action == types.TraceActionEvidenceConflict || trace.Action == types.TraceActionSourceCredibility || trace.Action == "citation_verify") {
+		if strings.TrimSpace(trace.Observation) != "" && (tools.IsExternalTool(trace.Action) || trace.Action == types.TraceActionEvidenceConflict || trace.Action == types.TraceActionSourceCredibility || trace.Action == "citation_verify") {
 			result = append(result, source{ID: fmt.Sprintf("E%d", index), Origin: truncate(sanitize.Secrets(trace.Action+":"+trace.Query), 200), Content: truncate(sanitize.Secrets(trace.Observation), 800)})
 			index++
 		}

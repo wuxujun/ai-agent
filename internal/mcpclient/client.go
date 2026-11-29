@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/wuxujun/ai-agent/internal/policy"
+	"github.com/wuxujun/ai-agent/internal/sanitize"
 )
 
 const protocolVersion = "2025-11-25"
@@ -155,7 +156,7 @@ func (c *Client) Initialize(ctx context.Context) error {
 		return fmt.Errorf("initialize: %w", err)
 	}
 	if !supportedProtocolVersions[result.ProtocolVersion] {
-		return fmt.Errorf("initialize: unsupported negotiated protocol version %q", result.ProtocolVersion)
+		return fmt.Errorf("initialize: unsupported negotiated protocol version %q", remoteErrorText(result.ProtocolVersion))
 	}
 	c.headersMu.Lock()
 	c.sessionHeaders["MCP-Protocol-Version"] = result.ProtocolVersion
@@ -208,7 +209,7 @@ func (c *Client) CallTool(ctx context.Context, name string, arguments map[string
 		"name":      name,
 		"arguments": arguments,
 	}, &result); err != nil {
-		return nil, fmt.Errorf("tools/call %q: %w", name, err)
+		return nil, fmt.Errorf("tools/call %q: %w", remoteErrorText(name), err)
 	}
 
 	parts := make([]string, 0, len(result.Content))
@@ -241,7 +242,7 @@ func (c *Client) CallTool(ctx context.Context, name string, arguments map[string
 		if strings.TrimSpace(text) == "" {
 			text = "remote MCP tool reported an error"
 		}
-		return nil, errors.New(text)
+		return nil, errors.New("remote MCP tool error (untrusted): " + remoteErrorText(text))
 	}
 	return &CallResult{Text: text, StructuredContent: result.StructuredContent}, nil
 }
@@ -313,7 +314,7 @@ func (c *Client) request(ctx context.Context, method string, params any, target 
 		return errors.New("invalid JSON-RPC response version")
 	}
 	if response.Error != nil {
-		return fmt.Errorf("JSON-RPC error %d: %s", response.Error.Code, response.Error.Message)
+		return fmt.Errorf("JSON-RPC error %d: %s", response.Error.Code, remoteErrorText(response.Error.Message))
 	}
 	if target != nil && len(response.Result) > 0 {
 		if raw, ok := target.(*json.RawMessage); ok {
@@ -321,7 +322,7 @@ func (c *Client) request(ctx context.Context, method string, params any, target 
 			return nil
 		}
 		if err := json.Unmarshal(response.Result, target); err != nil {
-			return fmt.Errorf("decode result: %w", err)
+			return fmt.Errorf("decode result: %s", remoteErrorText(err.Error()))
 		}
 	}
 	return nil
@@ -365,7 +366,7 @@ func (c *Client) send(ctx context.Context, payload any) ([]byte, http.Header, er
 		return nil, resp.Header, readErr
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, resp.Header, fmt.Errorf("POST returned status %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		return nil, resp.Header, fmt.Errorf("POST returned status %d: %s", resp.StatusCode, remoteErrorText(strings.TrimSpace(string(body))))
 	}
 	return body, resp.Header, nil
 }
@@ -406,7 +407,7 @@ func decodeRPCBody(body []byte, expectedID int64, target *rpcResponse) error {
 	}
 	if trimmed[0] == '{' {
 		if err := json.Unmarshal(trimmed, target); err != nil {
-			return fmt.Errorf("decode JSON-RPC response: %w", err)
+			return fmt.Errorf("decode JSON-RPC response: %s", remoteErrorText(err.Error()))
 		}
 		if !rpcIDMatches(target.ID, expectedID) {
 			return fmt.Errorf("JSON-RPC response id does not match request %d", expectedID)
@@ -461,4 +462,14 @@ func normalizeAuthorization(value string) string {
 		return value
 	}
 	return "Bearer " + value
+}
+
+// remoteErrorText bounds untrusted diagnostics after redacting secrets so a
+// truncation cannot expose a partial credential that no longer matches a rule.
+func remoteErrorText(value string) string {
+	runes := []rune(sanitize.Secrets(value))
+	if len(runes) > 1000 {
+		return string(runes[:1000]) + "[truncated]"
+	}
+	return string(runes)
 }

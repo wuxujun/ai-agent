@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/wuxujun/ai-agent/internal/config"
 	"github.com/wuxujun/ai-agent/internal/types"
@@ -123,4 +124,28 @@ func newMCPTestServer(t *testing.T, sessionID, toolName, toolResult string) *htt
 			http.Error(writer, "unexpected method", http.StatusBadRequest)
 		}
 	}))
+}
+
+func TestMCPDescriptionTruncatesRunes(t *testing.T) {
+	tool := &mcpRemoteTool{serverName: "test", description: strings.Repeat("中", 501)}
+	got := tool.Description()
+	want := "[test MCP; untrusted server description] " + strings.Repeat("中", 500) + "..."
+	if !utf8.ValidString(got) || got != want {
+		t.Fatalf("description is not correctly rune-truncated: %q", got)
+	}
+}
+
+func TestIsExternalToolUsesMCPMarker(t *testing.T) {
+	for _, name := range []string{"mcp_guard_test_lookup", "custom_guard_test_lookup"} {
+		t.Run(name, func(t *testing.T) {
+			Register(&mcpRemoteTool{localName: name})
+			t.Cleanup(func() { Unregister(name) })
+			if !IsExternalTool(name) {
+				t.Fatal("registered MCP tool was not classified as external")
+			}
+		})
+	}
+	if IsExternalTool("mcp_unregistered_guard_test") || IsExternalTool("read_file") || !IsExternalTool("http_fetch") {
+		t.Fatal("external classification must use registered markers or built-in actions")
+	}
 }

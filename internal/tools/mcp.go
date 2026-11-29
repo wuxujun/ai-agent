@@ -226,8 +226,8 @@ func (t *mcpRemoteTool) Description() string {
 	if description == "" {
 		description = "Remote MCP tool " + t.remoteName
 	}
-	if len(description) > 500 {
-		description = description[:500] + "..."
+	if runes := []rune(description); len(runes) > 500 {
+		description = string(runes[:500]) + "..."
 	}
 	return fmt.Sprintf("[%s MCP; untrusted server description] %s", t.serverName, description)
 }

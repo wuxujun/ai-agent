@@ -115,6 +115,13 @@ func Get(name string) (Tool, bool) {
 	return DefaultRegistry.Get(name)
 }
 
+// IsExternalTool includes dynamically registered MCP tools, regardless of their
+// configured name prefix, as well as the built-in external actions.
+func IsExternalTool(name string) bool {
+	tool, _ := Get(name)
+	return IsMCPTool(tool) || types.IsExternalAction(name)
+}
+
 func Unregister(name string) {
 	DefaultRegistry.Unregister(name)
 }

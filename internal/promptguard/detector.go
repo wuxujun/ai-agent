@@ -10,6 +10,7 @@ import (
 	"github.com/wuxujun/ai-agent/internal/config"
 	"github.com/wuxujun/ai-agent/internal/llm"
 	"github.com/wuxujun/ai-agent/internal/sanitize"
+	"github.com/wuxujun/ai-agent/internal/tools"
 	"github.com/wuxujun/ai-agent/internal/types"
 )
 
@@ -170,7 +171,7 @@ func (d *LLMDetector) detectBatch(ctx context.Context, sources []Source) (*Resul
 	return &output, usage, nil
 }
 
-func IsExternalAction(action string) bool { return types.IsExternalAction(action) }
+func IsExternalAction(action string) bool { return tools.IsExternalTool(action) }
 
 func QuarantineEvidence(evidence []types.Evidence) []types.Evidence {
 	if len(evidence) == 0 {

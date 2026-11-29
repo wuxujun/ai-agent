@@ -5,11 +5,16 @@ import (
 	"fmt"
 
 	"github.com/wuxujun/ai-agent/internal/promptguard"
+	"github.com/wuxujun/ai-agent/internal/tools"
 	"github.com/wuxujun/ai-agent/internal/types"
 )
 
 func (c *Coordinator) inspectStepEvidence(ctx context.Context, task *types.Task, evidence *StepEvidence, failed bool) *types.StepTrace {
-	if c.PromptInjectionDetector == nil || evidence == nil || failed || !promptguard.IsExternalAction(evidence.Action) {
+	if c.PromptInjectionDetector == nil || evidence == nil {
+		return nil
+	}
+	tool, _ := tools.Get(evidence.Action)
+	if !tools.IsExternalTool(evidence.Action) || (failed && !tools.IsMCPTool(tool)) {
 		return nil
 	}
 	id := fmt.Sprintf("research:%s:%s", evidence.StepID, evidence.Action)
@@ -17,6 +22,9 @@ func (c *Coordinator) inspectStepEvidence(ctx context.Context, task *types.Task,
 	result, usage, err := c.PromptInjectionDetector.Detect(ctx, task, sources)
 	if finding, quarantined := promptguard.Quarantined(result, id); quarantined {
 		evidence.Observation = fmt.Sprintf("external content quarantined (%s)", finding.Category)
+		if tools.IsMCPTool(tool) {
+			evidence.Observation = promptguard.QuarantineMessage
+		}
 		evidence.Evidence = promptguard.QuarantineEvidence(evidence.Evidence)
 	}
 	if err != nil {

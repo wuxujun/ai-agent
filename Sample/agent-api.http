@@ -40,7 +40,9 @@ Content-Type: application/json
 {}
 
 ### Console login using an existing UA_TOKEN cookie
-# An empty token reads UA_TOKEN from the request cookies (including HttpOnly).
+# Requires api.console.token_cookie_name: UA_TOKEN (default empty disables Cookie login).
+# Invalid nonempty approval JSON returns 400 without resolving any approval.
+# /api and POST /console/session return 429 after 60 authentication failures per IP; refill 1/second.
 # A nonempty token in the JSON body takes precedence. Both use Bearer verification.
 POST {{baseUrl}}/console/session
 Content-Type: application/json
