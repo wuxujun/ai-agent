@@ -589,6 +589,11 @@ telemetry:
 
 # Tool 执行配置
 tool:
+  # 沙箱配置变更需要重启；默认 local 会在宿主机执行命令。
+  # sandbox:
+  #   # 生产环境可设为 true，强制要求 mode: docker；默认 false。
+  #   # 环境变量覆盖：AI_AGENT_TOOL_SANDBOX_REQUIRE_ISOLATION
+  #   require_isolation: false
   # 自定义 Tool 的执行超时时间，单位为秒。
   # 环境变量覆盖：AI_AGENT_TOOL_TIMEOUT_SECONDS
   timeout_seconds: 120

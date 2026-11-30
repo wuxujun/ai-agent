@@ -715,6 +715,7 @@ func setupViper() {
 	viper.SetDefault("tool.sql_query.timeout_seconds", 10)
 	viper.SetDefault("tool.environment_allowlist", []string{})
 	viper.SetDefault("tool.sandbox.mode", "local")
+	viper.SetDefault("tool.sandbox.require_isolation", false)
 	viper.SetDefault("tool.sandbox.socket_path", "/var/run/docker.sock")
 	viper.SetDefault("tool.sandbox.image", "")
 	viper.SetDefault("tool.sandbox.user", "65532:65532")
@@ -776,6 +777,7 @@ func setupViper() {
 	// Explicit bindings for standard env variables
 	_ = viper.BindEnv("tool.write_denylist", "AI_AGENT_TOOL_WRITE_DENYLIST")
 	_ = viper.BindEnv("tool.environment_allowlist", "AI_AGENT_TOOL_ENVIRONMENT_ALLOWLIST")
+	_ = viper.BindEnv("tool.sandbox.require_isolation", "AI_AGENT_TOOL_SANDBOX_REQUIRE_ISOLATION")
 	_ = viper.BindEnv("api.addr", "AI_AGENT_API_ADDR")
 	_ = viper.BindEnv("api.api_key", "AI_AGENT_API_KEY")
 	_ = viper.BindEnv("api.auth.mode", "AI_AGENT_API_AUTH_MODE")

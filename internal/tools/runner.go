@@ -61,6 +61,9 @@ func RunCommand(ctx context.Context, dir string, name string, args ...string) (s
 			logger.Component("tools.runner").ErrorContext(ctx, "sandbox cleanup unconfirmed", fields...)
 		}
 	} else {
+		if sandbox.RequireIsolation {
+			return "", errors.New("tool.sandbox.require_isolation requires tool.sandbox.mode=docker")
+		}
 		cmd := exec.CommandContext(ctx, name, args...)
 		cmd.Dir = dir
 		environment, envErr := commandenv.Build(os.Environ(), dir, extra)

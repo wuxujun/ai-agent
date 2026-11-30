@@ -12,19 +12,23 @@ import (
 )
 
 type Config struct {
-	Mode       string  `mapstructure:"mode"`
-	SocketPath string  `mapstructure:"socket_path"`
-	Image      string  `mapstructure:"image"`
-	User       string  `mapstructure:"user"`
-	CPUs       float64 `mapstructure:"cpus"`
-	MemoryMiB  int64   `mapstructure:"memory_mib"`
-	PidsLimit  int64   `mapstructure:"pids_limit"`
-	TmpfsMiB   int64   `mapstructure:"tmpfs_mib"`
+	RequireIsolation bool    `mapstructure:"require_isolation"`
+	Mode             string  `mapstructure:"mode"`
+	SocketPath       string  `mapstructure:"socket_path"`
+	Image            string  `mapstructure:"image"`
+	User             string  `mapstructure:"user"`
+	CPUs             float64 `mapstructure:"cpus"`
+	MemoryMiB        int64   `mapstructure:"memory_mib"`
+	PidsLimit        int64   `mapstructure:"pids_limit"`
+	TmpfsMiB         int64   `mapstructure:"tmpfs_mib"`
 }
 
 func (c Config) Docker() bool { return c.Mode == "docker" }
 
 func (c Config) Validate() error {
+	if c.RequireIsolation && !c.Docker() {
+		return errors.New("tool.sandbox.require_isolation requires tool.sandbox.mode=docker")
+	}
 	if math.IsNaN(c.CPUs) || math.IsInf(c.CPUs, 0) || c.CPUs < 0 || c.MemoryMiB < 0 || c.PidsLimit < 0 || c.TmpfsMiB < 0 {
 		return errors.New("tool.sandbox resource values must be finite and nonnegative")
 	}

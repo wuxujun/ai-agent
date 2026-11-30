@@ -5,10 +5,33 @@ import (
 	"errors"
 	"github.com/wuxujun/ai-agent/internal/config"
 	"github.com/wuxujun/ai-agent/internal/policy/containersandbox"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+func TestRunCommandRequiresIsolationBeforeHostExecution(t *testing.T) {
+	if _, err := exec_LookPath("sh"); err != nil {
+		t.Skip("sh is unavailable")
+	}
+	for _, mode := range []string{"", "local"} {
+		t.Run(mode, func(t *testing.T) {
+			work := t.TempDir()
+			marker := filepath.Join(work, "executed")
+			t.Cleanup(config.OverrideForTesting(func(c *config.Config) {
+				c.Tool.Sandbox = containersandbox.Config{Mode: mode, RequireIsolation: true}
+			}))
+			out, err := RunCommand(t.Context(), work, "sh", "-c", `printf executed > "$1"`, "sh", marker)
+			if err == nil || !strings.Contains(err.Error(), "require_isolation") || out != "" {
+				t.Fatalf("host execution was not rejected: output=%q err=%v", out, err)
+			}
+			if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("command execution marker exists or cannot be checked: %v", err)
+			}
+		})
+	}
+}
 
 func TestSandboxExitClassification(t *testing.T) {
 	exit := &containersandbox.ExitError{Code: 1}

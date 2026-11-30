@@ -47,3 +47,20 @@ func TestSandboxConfig(t *testing.T) {
 		t.Fatal("legacy local default rejected")
 	}
 }
+
+func TestRequireIsolation(t *testing.T) {
+	for _, mode := range []string{"", "local", "docker", "unknown"} {
+		for _, required := range []bool{false, true} {
+			cfg := testConfig(t)
+			cfg.Mode, cfg.RequireIsolation = mode, required
+			err := cfg.Validate()
+			wantError := mode == "unknown" || (required && mode != "docker")
+			if (err != nil) != wantError {
+				t.Fatalf("mode=%q required=%v: %v", mode, required, err)
+			}
+			if required && mode != "docker" && !strings.Contains(err.Error(), "require_isolation") {
+				t.Fatalf("missing isolation error: %v", err)
+			}
+		}
+	}
+}

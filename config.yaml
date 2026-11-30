@@ -625,6 +625,9 @@ tool:
   # Container backend settings require restart and a reviewed local image.
   # Default remains local for trusted operations; Docker never falls back to local.
   # sandbox:
+  #   # Require Docker isolation in production; false by default. Requires restart.
+  #   # Env override: AI_AGENT_TOOL_SANDBOX_REQUIRE_ISOLATION
+  #   require_isolation: false
   #   mode: docker
   #   socket_path: /var/run/docker.sock
   #   image: "sha256:<64 lowercase hex characters from image inspect>"
