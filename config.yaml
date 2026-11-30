@@ -215,6 +215,10 @@ approval:
   # Retain consumed/expired approvals for this many days. 0 disables cleanup.
   # Env override: AI_AGENT_APPROVAL_RETENTION_DAYS
   retention_days: 30
+  # Allow reading legacy v1/v2 approval payloads during migration.
+  # 全量迁移完成后改为false
+  # Env override: AI_AGENT_APPROVAL_ALLOW_LEGACY_PAYLOADS
+  allow_legacy_payloads: true
 
 answer_pipeline:
   enabled: true

@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/wuxujun/ai-agent/internal/approvalcrypto"
+	"github.com/wuxujun/ai-agent/internal/config"
 	"github.com/wuxujun/ai-agent/internal/sanitize"
 	"github.com/wuxujun/ai-agent/internal/store"
 	"github.com/wuxujun/ai-agent/internal/types"
@@ -59,14 +61,37 @@ func (h *Handler) approvalViewForRecord(record *types.DurableApproval) approvalV
 	if h.engine == nil || h.engine.ApprovalCodec == nil || len(record.ResolutionPayload) == 0 {
 		return view
 	}
-	plain, err := h.engine.ApprovalCodec.Decrypt(record.ResolutionPayload)
+	allowLegacy := config.Get().Approval.AllowLegacyPayloads
+	binding := approvalcrypto.Binding{
+		Purpose:    approvalcrypto.PurposeApprovalResolution,
+		TenantID:   record.TenantID,
+		TaskID:     record.TaskID,
+		ApprovalID: record.ID,
+	}
+	res, err := h.engine.ApprovalCodec.DecryptBound(record.ResolutionPayload, binding, allowLegacy)
+	if err != nil && record.Status == types.ApprovalConsumed {
+		binding.Purpose = approvalcrypto.PurposeApprovalRejectionOverride
+		res, err = h.engine.ApprovalCodec.DecryptBound(record.ResolutionPayload, binding, allowLegacy)
+	}
 	if err != nil {
 		return view
+	}
+	if res.Legacy {
+		if casStore, ok := h.store.(store.ApprovalPayloadCASStore); ok {
+			reencrypted, encErr := h.engine.ApprovalCodec.EncryptBound(res.Plaintext, binding)
+			if encErr != nil {
+				log.Warn("failed to re-encrypt legacy approval resolution payload",
+					"approval_id", record.ID, "task_id", record.TaskID, "tenant_id", record.TenantID, "error", encErr)
+			} else if _, casErr := casStore.CompareAndSwapApprovalPayload(context.Background(), record.ID, record.TenantID, store.ApprovalPayloadResolution, record.ResolutionPayload, reencrypted); casErr != nil {
+				log.Warn("failed to write back re-encrypted approval resolution payload",
+					"approval_id", record.ID, "task_id", record.TaskID, "tenant_id", record.TenantID, "error", casErr)
+			}
+		}
 	}
 	var result struct {
 		ActorID string `json:"actor_id"`
 	}
-	if json.Unmarshal(plain, &result) == nil {
+	if json.Unmarshal(res.Plaintext, &result) == nil {
 		view.ActorID = truncateTaskReportText(result.ActorID, 128)
 	}
 	return view

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -227,6 +228,85 @@ func (r *RedisStore) ListApprovals(ctx context.Context, filter ApprovalListFilte
 		result = result[:limit]
 	}
 	return result, nil
+}
+
+func (r *RedisStore) ListApprovalsForMigration(ctx context.Context, tenantID string, afterCreatedAt time.Time, afterID string, limit int) ([]*types.DurableApproval, error) {
+	if limit <= 0 {
+		limit = 500
+	}
+	var all []*types.DurableApproval
+	var cursor uint64
+	for {
+		keys, nextCursor, err := r.client.Scan(ctx, cursor, "approval:*", 200).Result()
+		if err != nil {
+			return nil, err
+		}
+		if len(keys) > 0 {
+			values, err := r.client.MGet(ctx, keys...).Result()
+			if err != nil {
+				return nil, err
+			}
+			for _, value := range values {
+				if value == nil {
+					continue
+				}
+				var approval types.DurableApproval
+				if err := json.Unmarshal([]byte(value.(string)), &approval); err != nil {
+					return nil, fmt.Errorf("decode approval migration record: %w", err)
+				}
+				if tenantID != "" && approval.TenantID != tenantID {
+					continue
+				}
+				if !afterCreatedAt.IsZero() && afterID != "" &&
+					(approval.CreatedAt.Before(afterCreatedAt) ||
+						(approval.CreatedAt.Equal(afterCreatedAt) && approval.ID <= afterID)) {
+					continue
+				}
+				all = append(all, &approval)
+			}
+		}
+		cursor = nextCursor
+		if cursor == 0 {
+			break
+		}
+	}
+	sort.Slice(all, func(i, j int) bool {
+		if all[i].CreatedAt.Equal(all[j].CreatedAt) {
+			return all[i].ID < all[j].ID
+		}
+		return all[i].CreatedAt.Before(all[j].CreatedAt)
+	})
+	if len(all) > limit {
+		all = all[:limit]
+	}
+	return all, nil
+}
+
+func (r *RedisStore) CompareAndSwapApprovalPayload(ctx context.Context, id, tenantID string, field ApprovalPayloadField, expectedOld, updated []byte) (bool, error) {
+	if len(expectedOld) == 0 || len(updated) == 0 {
+		return false, fmt.Errorf("approval payload CAS requires non-empty payloads")
+	}
+	return r.updateApproval(ctx, id, func(approval *types.DurableApproval) (bool, error) {
+		if approval.TenantID != tenantID {
+			return false, nil
+		}
+		switch field {
+		case ApprovalPayloadAction:
+			if !bytes.Equal(approval.ActionPayload, expectedOld) {
+				return false, nil
+			}
+			approval.ActionPayload = append([]byte(nil), updated...)
+			return true, nil
+		case ApprovalPayloadResolution:
+			if !bytes.Equal(approval.ResolutionPayload, expectedOld) {
+				return false, nil
+			}
+			approval.ResolutionPayload = append([]byte(nil), updated...)
+			return true, nil
+		default:
+			return false, fmt.Errorf("unknown approval payload field %q", field)
+		}
+	})
 }
 
 func (r *RedisStore) updateApproval(ctx context.Context, id string, mutate func(*types.DurableApproval) (bool, error)) (bool, error) {

@@ -14,6 +14,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/spf13/viper"
+	"github.com/wuxujun/ai-agent/internal/approvalcrypto"
 	"github.com/wuxujun/ai-agent/internal/config"
 	"github.com/wuxujun/ai-agent/internal/orchestrator"
 	"github.com/wuxujun/ai-agent/internal/store"
@@ -223,13 +224,18 @@ func runCrossTenantAuthAcceptance(t *testing.T, cfg *config.Config, ids crossTen
 			if err != nil {
 				t.Fatal("cannot read durable decision")
 			}
-			plain, err := codec.Decrypt(record.ResolutionPayload)
+			res, err := codec.DecryptBound(record.ResolutionPayload, approvalcrypto.Binding{
+				Purpose:    approvalcrypto.PurposeApprovalResolution,
+				TenantID:   record.TenantID,
+				TaskID:     record.TaskID,
+				ApprovalID: record.ID,
+			}, false)
 			var result types.ApprovalResult
 			want := types.ApprovalRejected
 			if action == "approve" {
 				want = types.ApprovalApproved
 			}
-			if err != nil || json.Unmarshal(plain, &result) != nil || record.Status != want || result.ActorID != expectedIntrospectionActor(ids.reviewer, ids.reviewer) || result.Approved != (action == "approve") {
+			if err != nil || json.Unmarshal(res.Plaintext, &result) != nil || record.Status != want || result.ActorID != expectedIntrospectionActor(ids.reviewer, ids.reviewer) || result.Approved != (action == "approve") {
 				t.Fatal("durable decision identity mismatch")
 			}
 		}

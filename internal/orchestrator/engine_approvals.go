@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/wuxujun/ai-agent/internal/approvalcrypto"
 	"github.com/wuxujun/ai-agent/internal/config"
 	llmcore "github.com/wuxujun/ai-agent/internal/llm"
 	"github.com/wuxujun/ai-agent/internal/multiagent"
@@ -171,7 +172,12 @@ func (e *Engine) PersistApprovalResolution(ctx context.Context, taskID, approval
 	if err != nil {
 		return nil, true, false, fmt.Errorf("marshal durable approval resolution: %w", err)
 	}
-	ciphertext, err := e.ApprovalCodec.Encrypt(resolutionJSON)
+	ciphertext, err := e.ApprovalCodec.EncryptBound(resolutionJSON, approvalcrypto.Binding{
+		Purpose:    approvalcrypto.PurposeApprovalResolution,
+		TenantID:   record.TenantID,
+		TaskID:     record.TaskID,
+		ApprovalID: record.ID,
+	})
 	if err != nil {
 		return nil, true, false, fmt.Errorf("encrypt durable approval resolution: %w", err)
 	}
@@ -274,7 +280,12 @@ func (e *Engine) consumeDurableApproval(ctx context.Context, task *types.Task, a
 		if err != nil {
 			return err
 		}
-		sealed, err := e.ApprovalCodec.Encrypt(raw)
+		sealed, err := e.ApprovalCodec.EncryptBound(raw, approvalcrypto.Binding{
+			Purpose:    approvalcrypto.PurposeApprovalRejectionOverride,
+			TenantID:   record.TenantID,
+			TaskID:     record.TaskID,
+			ApprovalID: record.ID,
+		})
 		if err != nil {
 			return err
 		}
@@ -339,7 +350,7 @@ func (e *Engine) RecoverApprovedApproval(ctx context.Context, task *types.Task, 
 	if err != nil || latest.Status != types.ApprovalApproved {
 		return false, err
 	}
-	plaintext, err := e.ApprovalCodec.Decrypt(latest.ActionPayload)
+	plaintext, err := e.decryptApprovalPayload(ctx, latest, store.ApprovalPayloadAction, approvalcrypto.PurposeApprovalAction, latest.ActionPayload)
 	if err != nil {
 		return false, fmt.Errorf("decrypt approved action checkpoint: %w", err)
 	}
@@ -353,7 +364,7 @@ func (e *Engine) RecoverApprovedApproval(ctx context.Context, task *types.Task, 
 	if len(latest.ResolutionPayload) == 0 {
 		return false, errors.New("approved action checkpoint has no resolution")
 	}
-	resolutionJSON, err := e.ApprovalCodec.Decrypt(latest.ResolutionPayload)
+	resolutionJSON, err := e.decryptApprovalPayload(ctx, latest, store.ApprovalPayloadResolution, approvalcrypto.PurposeApprovalResolution, latest.ResolutionPayload)
 	if err != nil {
 		return false, fmt.Errorf("decrypt approved action resolution: %w", err)
 	}
@@ -479,7 +490,7 @@ func (e *Engine) RecoverRejectedApproval(ctx context.Context, task *types.Task, 
 	if err != nil || latest.Status != types.ApprovalRejected {
 		return false, err
 	}
-	plaintext, err := e.ApprovalCodec.Decrypt(latest.ResolutionPayload)
+	plaintext, err := e.decryptApprovalPayload(ctx, latest, store.ApprovalPayloadResolution, approvalcrypto.PurposeApprovalResolution, latest.ResolutionPayload)
 	if err != nil {
 		return false, fmt.Errorf("decrypt rejected approval result: %w", err)
 	}
@@ -552,13 +563,18 @@ func (e *Engine) SuspendForApproval(ctx context.Context, task *types.Task, actio
 		if err != nil {
 			return false, nil, fmt.Errorf("marshal durable approval action: %w", err)
 		}
-		ciphertext, err := e.ApprovalCodec.Encrypt(actionJSON)
-		if err != nil {
-			return false, nil, fmt.Errorf("encrypt durable approval action: %w", err)
-		}
 		tenantID := task.TenantID
 		if tenantID == "" {
 			tenantID = "default"
+		}
+		ciphertext, err := e.ApprovalCodec.EncryptBound(actionJSON, approvalcrypto.Binding{
+			Purpose:    approvalcrypto.PurposeApprovalAction,
+			TenantID:   tenantID,
+			TaskID:     task.ID,
+			ApprovalID: approvalID,
+		})
+		if err != nil {
+			return false, nil, fmt.Errorf("encrypt durable approval action: %w", err)
 		}
 		persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		err = durableStore.CreateApproval(persistCtx, &types.DurableApproval{
@@ -686,4 +702,39 @@ func (e *Engine) SuspendForApproval(ctx context.Context, task *types.Task, actio
 		e.EventCallback(task.ID, types.StatusRunning)
 	}
 	return true, res.Parameters, nil
+}
+
+func (e *Engine) decryptApprovalPayload(ctx context.Context, record *types.DurableApproval, field store.ApprovalPayloadField, purpose string, payload []byte) ([]byte, error) {
+	binding := approvalcrypto.Binding{
+		Purpose:    purpose,
+		TenantID:   record.TenantID,
+		TaskID:     record.TaskID,
+		ApprovalID: record.ID,
+	}
+	res, err := e.ApprovalCodec.DecryptBound(payload, binding, config.Get().Approval.AllowLegacyPayloads)
+	if err != nil {
+		return nil, err
+	}
+	if res.Legacy {
+		if casStore, ok := e.Store.(store.ApprovalPayloadCASStore); ok {
+			reencrypted, encErr := e.ApprovalCodec.EncryptBound(res.Plaintext, binding)
+			if encErr != nil {
+				engineLog.Warn("failed to re-encrypt legacy approval payload",
+					"approval_id", record.ID, "task_id", record.TaskID, "tenant_id", record.TenantID,
+					"field", field, "error", encErr)
+			} else if updated, casErr := casStore.CompareAndSwapApprovalPayload(ctx, record.ID, record.TenantID, field, payload, reencrypted); casErr != nil {
+				engineLog.Warn("failed to write back re-encrypted approval payload",
+					"approval_id", record.ID, "task_id", record.TaskID, "tenant_id", record.TenantID,
+					"field", field, "error", casErr)
+			} else if updated {
+				switch field {
+				case store.ApprovalPayloadAction:
+					record.ActionPayload = reencrypted
+				case store.ApprovalPayloadResolution:
+					record.ResolutionPayload = reencrypted
+				}
+			}
+		}
+	}
+	return res.Plaintext, nil
 }

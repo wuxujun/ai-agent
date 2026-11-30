@@ -5,6 +5,7 @@ import (
 	"sync"
 
 	"github.com/wuxujun/ai-agent/internal/answerpipeline"
+	"github.com/wuxujun/ai-agent/internal/approvalcrypto"
 	"github.com/wuxujun/ai-agent/internal/brain"
 	"github.com/wuxujun/ai-agent/internal/diagnostics"
 	"github.com/wuxujun/ai-agent/internal/evidenceconflict"
@@ -115,6 +116,8 @@ type Engine struct {
 type ApprovalPayloadCodec interface {
 	Encrypt(plaintext []byte) ([]byte, error)
 	Decrypt(payload []byte) ([]byte, error)
+	EncryptBound(plaintext []byte, b approvalcrypto.Binding) ([]byte, error)
+	DecryptBound(payload []byte, b approvalcrypto.Binding, allowLegacy bool) (approvalcrypto.DecryptResult, error)
 }
 
 var tracer = otel.Tracer("ai-agent/orchestrator")

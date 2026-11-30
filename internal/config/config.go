@@ -127,6 +127,9 @@ type Config struct {
 		TTLSeconds int `mapstructure:"ttl_seconds"`
 		// RetentionDays controls cleanup of consumed/expired records. Zero disables cleanup.
 		RetentionDays int `mapstructure:"retention_days"`
+		// AllowLegacyPayloads permits reading v1/v2 approval payloads during migration.
+		// Set to false after full migration to v3 bound payloads is complete.
+		AllowLegacyPayloads bool `mapstructure:"allow_legacy_payloads"`
 	} `mapstructure:"approval"`
 
 	AnswerPipeline struct {
@@ -679,6 +682,7 @@ func setupViper() {
 	viper.SetDefault("multiagent.harness_refine.assessment_max_cost_usd", 0)
 	viper.SetDefault("approval.ttl_seconds", 86400)
 	viper.SetDefault("approval.retention_days", 30)
+	viper.SetDefault("approval.allow_legacy_payloads", true)
 	viper.SetDefault("answer_pipeline.enabled", true)
 	viper.SetDefault("answer_pipeline.enforcement", "observe")
 	viper.SetDefault("answer_pipeline.audit_token_reserve", 4000)
@@ -791,6 +795,7 @@ func setupViper() {
 	_ = viper.BindEnv("api.auth.require_tenant_wiki_space", "AI_AGENT_API_REQUIRE_TENANT_WIKI_SPACE")
 	_ = viper.BindEnv("approval.ttl_seconds", "AI_AGENT_APPROVAL_TTL_SECONDS")
 	_ = viper.BindEnv("approval.retention_days", "AI_AGENT_APPROVAL_RETENTION_DAYS")
+	_ = viper.BindEnv("approval.allow_legacy_payloads", "AI_AGENT_APPROVAL_ALLOW_LEGACY_PAYLOADS")
 	_ = viper.BindEnv("multiagent.team", "AI_AGENT_MULTIAGENT_TEAM")
 	_ = viper.BindEnv("multiagent.runtime", "AI_AGENT_MULTIAGENT_RUNTIME")
 	_ = viper.BindEnv("multiagent.dag_canary_percent", "AI_AGENT_MULTIAGENT_DAG_CANARY_PERCENT")
@@ -1368,6 +1373,9 @@ func diffConfigs(old, new *Config) []string {
 	}
 	addIfInt("approval.ttl_seconds", old.Approval.TTLSeconds, new.Approval.TTLSeconds)
 	addIfInt("approval.retention_days", old.Approval.RetentionDays, new.Approval.RetentionDays)
+	if old.Approval.AllowLegacyPayloads != new.Approval.AllowLegacyPayloads {
+		changes = append(changes, fmt.Sprintf("approval.allow_legacy_payloads: %t → %t", old.Approval.AllowLegacyPayloads, new.Approval.AllowLegacyPayloads))
+	}
 	if !reflect.DeepEqual(old.AnswerPipeline, new.AnswerPipeline) {
 		changes = append(changes, "answer_pipeline: changed")
 	}

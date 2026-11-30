@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/wuxujun/ai-agent/internal/approvalcrypto"
+	"github.com/wuxujun/ai-agent/internal/config"
 	"github.com/wuxujun/ai-agent/internal/types"
 )
 
@@ -170,10 +171,17 @@ func checkRestoreApproval(ctx context.Context, codec *approvalcrypto.Codec, a *t
 	if ctx.Err() != nil || a.TaskID != task || a.TenantID != tenant || a.Version < 1 || a.Request.ID != a.ID || a.Request.TaskID != task || a.ID == "" || a.Request.Action == "" || a.Request.RiskLevel != types.RiskLevelHigh {
 		return false
 	}
-	plain, err := codec.Decrypt(a.ActionPayload)
+	allowLegacy := config.Get().Approval.AllowLegacyPayloads
+	actionRes, err := codec.DecryptBound(a.ActionPayload, approvalcrypto.Binding{
+		Purpose:    approvalcrypto.PurposeApprovalAction,
+		TenantID:   tenant,
+		TaskID:     task,
+		ApprovalID: a.ID,
+	}, allowLegacy)
 	if err != nil {
 		return false
 	}
+	plain := actionRes.Plaintext
 	var action struct {
 		Action     string         `json:"action"`
 		Parameters map[string]any `json:"parameters"`
@@ -197,10 +205,21 @@ func checkRestoreApproval(ctx context.Context, codec *approvalcrypto.Codec, a *t
 	if len(a.ResolutionPayload) == 0 {
 		return !required
 	}
-	plain, err = codec.Decrypt(a.ResolutionPayload)
+	resBinding := approvalcrypto.Binding{
+		Purpose:    approvalcrypto.PurposeApprovalResolution,
+		TenantID:   tenant,
+		TaskID:     task,
+		ApprovalID: a.ID,
+	}
+	resResult, err := codec.DecryptBound(a.ResolutionPayload, resBinding, allowLegacy)
+	if err != nil && a.Status == types.ApprovalConsumed {
+		resBinding.Purpose = approvalcrypto.PurposeApprovalRejectionOverride
+		resResult, err = codec.DecryptBound(a.ResolutionPayload, resBinding, allowLegacy)
+	}
 	if err != nil {
 		return false
 	}
+	plain = resResult.Plaintext
 	var resolution struct {
 		Approved   *bool          `json:"approved"`
 		Message    string         `json:"message,omitempty"`

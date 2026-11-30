@@ -157,9 +157,14 @@ func runCrossTenantApprovalDecisions(t *testing.T) {
 			if action == "approve" {
 				wantStatus = types.ApprovalApproved
 			}
-			plain, err := codec.Decrypt(record.ResolutionPayload)
+			res, err := codec.DecryptBound(record.ResolutionPayload, approvalcrypto.Binding{
+				Purpose:    approvalcrypto.PurposeApprovalResolution,
+				TenantID:   record.TenantID,
+				TaskID:     record.TaskID,
+				ApprovalID: record.ID,
+			}, false)
 			var decision types.ApprovalResult
-			if err != nil || record.Status != wantStatus || json.Unmarshal(plain, &decision) != nil || decision.ActorID != expectedIntrospectionActor("6492", "6492") || decision.Approved != (action == "approve") {
+			if err != nil || record.Status != wantStatus || json.Unmarshal(res.Plaintext, &decision) != nil || decision.ActorID != expectedIntrospectionActor("6492", "6492") || decision.Approved != (action == "approve") {
 				t.Fatal("durable decision audit mismatch")
 			}
 		}

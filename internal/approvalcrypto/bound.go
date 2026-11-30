@@ -12,6 +12,12 @@ const payloadVersionV3 byte = 3
 
 const aadDomain = "ai-agent/approvalcrypto/v3\x00"
 
+const (
+	PurposeApprovalAction            = "approval_action"
+	PurposeApprovalResolution        = "approval_resolution"
+	PurposeApprovalRejectionOverride = "approval_rejection_override"
+)
+
 var (
 	// ErrLegacyPayloadDisabled is returned when a v1/v2 payload is read while
 	// legacy decoding has been switched off after migration.

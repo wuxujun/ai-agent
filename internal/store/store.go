@@ -241,6 +241,26 @@ type ApprovalListStore interface {
 	ListApprovals(ctx context.Context, filter ApprovalListFilter) ([]*types.DurableApproval, error)
 }
 
+// ApprovalPayloadField identifies which encrypted payload column to CAS-update.
+type ApprovalPayloadField string
+
+const (
+	ApprovalPayloadAction     ApprovalPayloadField = "action"
+	ApprovalPayloadResolution ApprovalPayloadField = "resolution"
+)
+
+// ApprovalPayloadCASStore atomically replaces a legacy encrypted payload only
+// if the stored bytes still match expectedOld.
+type ApprovalPayloadCASStore interface {
+	CompareAndSwapApprovalPayload(ctx context.Context, id, tenantID string, field ApprovalPayloadField, expectedOld, updated []byte) (bool, error)
+}
+
+// ApprovalMigrationStore scans approval records in batches for offline
+// payload migration. When tenantID is empty, all tenants are scanned.
+type ApprovalMigrationStore interface {
+	ListApprovalsForMigration(ctx context.Context, tenantID string, afterCreatedAt time.Time, afterID string, limit int) ([]*types.DurableApproval, error)
+}
+
 // ApprovalStats contains tenant-scoped counts across the complete durable
 // approval set, independent of inbox pagination.
 type ApprovalStats struct {

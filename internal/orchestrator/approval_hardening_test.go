@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"encoding/json"
+	"github.com/wuxujun/ai-agent/internal/approvalcrypto"
 	"github.com/wuxujun/ai-agent/internal/store"
 	"github.com/wuxujun/ai-agent/internal/types"
 	"strings"
@@ -50,10 +51,16 @@ func TestApprovalParameterAuditPersistsSafeSummaries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plain, err := e.ApprovalCodec.Decrypt(saved.ResolutionPayload)
+	res, err := e.ApprovalCodec.DecryptBound(saved.ResolutionPayload, approvalcrypto.Binding{
+		Purpose:    approvalcrypto.PurposeApprovalResolution,
+		TenantID:   saved.TenantID,
+		TaskID:     saved.TaskID,
+		ApprovalID: saved.ID,
+	}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
+	plain := res.Plaintext
 	var persisted types.ApprovalResult
 	if err := json.Unmarshal(plain, &persisted); err != nil {
 		t.Fatal(err)

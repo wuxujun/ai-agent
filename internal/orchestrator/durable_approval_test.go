@@ -76,10 +76,16 @@ func TestSuspendForApprovalPersistsEncryptedActionBeforeWaiting(t *testing.T) {
 	if bytes.Contains(record.ActionPayload, []byte("sensitive-value")) {
 		t.Fatal("durable action payload contains plaintext")
 	}
-	plaintext, err := codec.Decrypt(record.ActionPayload)
+	actionRes, err := codec.DecryptBound(record.ActionPayload, approvalcrypto.Binding{
+		Purpose:    approvalcrypto.PurposeApprovalAction,
+		TenantID:   record.TenantID,
+		TaskID:     record.TaskID,
+		ApprovalID: record.ID,
+	}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
+	plaintext := actionRes.Plaintext
 	var envelope struct {
 		Action     string         `json:"action"`
 		Parameters map[string]any `json:"parameters"`
@@ -98,10 +104,16 @@ func TestSuspendForApprovalPersistsEncryptedActionBeforeWaiting(t *testing.T) {
 	if err != nil || resolvedRecord.Status != types.ApprovalApproved || resolvedRecord.Version != 2 {
 		t.Fatalf("resolved durable approval = %#v, %v", resolvedRecord, err)
 	}
-	resolution, err := codec.Decrypt(resolvedRecord.ResolutionPayload)
+	resResult, err := codec.DecryptBound(resolvedRecord.ResolutionPayload, approvalcrypto.Binding{
+		Purpose:    approvalcrypto.PurposeApprovalResolution,
+		TenantID:   resolvedRecord.TenantID,
+		TaskID:     resolvedRecord.TaskID,
+		ApprovalID: resolvedRecord.ID,
+	}, false)
 	if err != nil || bytes.Contains(resolvedRecord.ResolutionPayload, []byte("ok")) {
 		t.Fatalf("encrypted resolution = %q, decrypt error %v", resolvedRecord.ResolutionPayload, err)
 	}
+	resolution := resResult.Plaintext
 	var approvalResult types.ApprovalResult
 	if err := json.Unmarshal(resolution, &approvalResult); err != nil || !approvalResult.Approved {
 		t.Fatalf("resolution = %#v, %v", approvalResult, err)

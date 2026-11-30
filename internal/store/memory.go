@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"fmt"
@@ -758,6 +759,70 @@ func (m *MemoryStore) ListApprovals(ctx context.Context, filter ApprovalListFilt
 		result = result[:resolveLimit(filter.Limit, 50, 200)]
 	}
 	return result, nil
+}
+
+func (m *MemoryStore) ListApprovalsForMigration(ctx context.Context, tenantID string, afterCreatedAt time.Time, afterID string, limit int) ([]*types.DurableApproval, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if limit <= 0 {
+		limit = 500
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	result := make([]*types.DurableApproval, 0)
+	for _, approval := range m.approvals {
+		if tenantID != "" && approval.TenantID != tenantID {
+			continue
+		}
+		if !afterCreatedAt.IsZero() && afterID != "" &&
+			(approval.CreatedAt.Before(afterCreatedAt) ||
+				(approval.CreatedAt.Equal(afterCreatedAt) && approval.ID <= afterID)) {
+			continue
+		}
+		result = append(result, types.CloneDurableApproval(approval))
+	}
+	sort.Slice(result, func(i, j int) bool {
+		if result[i].CreatedAt.Equal(result[j].CreatedAt) {
+			return result[i].ID < result[j].ID
+		}
+		return result[i].CreatedAt.Before(result[j].CreatedAt)
+	})
+	if len(result) > limit {
+		result = result[:limit]
+	}
+	return result, nil
+}
+
+func (m *MemoryStore) CompareAndSwapApprovalPayload(ctx context.Context, id, tenantID string, field ApprovalPayloadField, expectedOld, updated []byte) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	if len(expectedOld) == 0 || len(updated) == 0 {
+		return false, fmt.Errorf("approval payload CAS requires non-empty payloads")
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	approval, exists := m.approvals[id]
+	if !exists || approval.TenantID != tenantID {
+		return false, nil
+	}
+	switch field {
+	case ApprovalPayloadAction:
+		if !bytes.Equal(approval.ActionPayload, expectedOld) {
+			return false, nil
+		}
+		approval.ActionPayload = append([]byte(nil), updated...)
+		return true, nil
+	case ApprovalPayloadResolution:
+		if !bytes.Equal(approval.ResolutionPayload, expectedOld) {
+			return false, nil
+		}
+		approval.ResolutionPayload = append([]byte(nil), updated...)
+		return true, nil
+	default:
+		return false, fmt.Errorf("unknown approval payload field %q", field)
+	}
 }
 
 func (m *MemoryStore) TransitionApproval(ctx context.Context, id, tenantID string, expectedVersion int64, from, to types.DurableApprovalStatus, resolutionPayload []byte) (bool, error) {

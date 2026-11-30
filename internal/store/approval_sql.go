@@ -161,6 +161,60 @@ func (b approvalSQLBackend) listTenant(ctx context.Context, filter ApprovalListF
 	return result, rows.Err()
 }
 
+func (b approvalSQLBackend) listForMigration(ctx context.Context, tenantID string, afterCreatedAt time.Time, afterID string, limit int) ([]*types.DurableApproval, error) {
+	if limit <= 0 {
+		limit = 500
+	}
+	query := `SELECT ` + approvalSelectColumns + ` FROM approvals WHERE 1=1`
+	var args []any
+	if tenantID != "" {
+		query += ` AND tenant_id = ?`
+		args = append(args, tenantID)
+	}
+	if !afterCreatedAt.IsZero() && afterID != "" {
+		query += ` AND (created_at > ? OR (created_at = ? AND id > ?))`
+		args = append(args, afterCreatedAt, afterCreatedAt, afterID)
+	}
+	query += ` ORDER BY created_at ASC, id ASC LIMIT ?`
+	args = append(args, limit)
+	rows, err := b.db.QueryContext(ctx, b.bind(query), args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	result := make([]*types.DurableApproval, 0)
+	for rows.Next() {
+		approval, scanErr := scanDurableApproval(rows)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		result = append(result, approval)
+	}
+	return result, rows.Err()
+}
+
+func (b approvalSQLBackend) compareAndSwapPayload(ctx context.Context, id, tenantID string, field ApprovalPayloadField, expectedOld, updated []byte) (bool, error) {
+	if len(expectedOld) == 0 || len(updated) == 0 {
+		return false, fmt.Errorf("approval payload CAS requires non-empty payloads")
+	}
+	var col string
+	switch field {
+	case ApprovalPayloadAction:
+		col = "action_payload"
+	case ApprovalPayloadResolution:
+		col = "resolution_payload"
+	default:
+		return false, fmt.Errorf("unknown approval payload field %q", field)
+	}
+	query := fmt.Sprintf(`UPDATE approvals SET %s = ? WHERE id = ? AND tenant_id = ? AND %s = ?`, col, col)
+	result, err := b.db.ExecContext(ctx, b.bind(query), updated, id, tenantID, expectedOld)
+	if err != nil {
+		return false, err
+	}
+	count, err := result.RowsAffected()
+	return count == 1, err
+}
+
 func (b approvalSQLBackend) transition(ctx context.Context, id, tenantID string, expectedVersion int64, from, to types.DurableApprovalStatus, payload []byte) (bool, error) {
 	if !types.CanTransitionApproval(from, to) {
 		return false, fmt.Errorf("invalid approval transition %s -> %s", from, to)
@@ -255,6 +309,18 @@ func (s *SQLiteStore) ListApprovals(ctx context.Context, filter ApprovalListFilt
 }
 func (p *PostgresStore) ListApprovals(ctx context.Context, filter ApprovalListFilter) ([]*types.DurableApproval, error) {
 	return p.approvalBackend().listTenant(ctx, filter)
+}
+func (s *SQLiteStore) ListApprovalsForMigration(ctx context.Context, tenantID string, afterCreatedAt time.Time, afterID string, limit int) ([]*types.DurableApproval, error) {
+	return s.approvalBackend().listForMigration(ctx, tenantID, afterCreatedAt, afterID, limit)
+}
+func (p *PostgresStore) ListApprovalsForMigration(ctx context.Context, tenantID string, afterCreatedAt time.Time, afterID string, limit int) ([]*types.DurableApproval, error) {
+	return p.approvalBackend().listForMigration(ctx, tenantID, afterCreatedAt, afterID, limit)
+}
+func (s *SQLiteStore) CompareAndSwapApprovalPayload(ctx context.Context, id, tenantID string, field ApprovalPayloadField, expectedOld, updated []byte) (bool, error) {
+	return s.approvalBackend().compareAndSwapPayload(ctx, id, tenantID, field, expectedOld, updated)
+}
+func (p *PostgresStore) CompareAndSwapApprovalPayload(ctx context.Context, id, tenantID string, field ApprovalPayloadField, expectedOld, updated []byte) (bool, error) {
+	return p.approvalBackend().compareAndSwapPayload(ctx, id, tenantID, field, expectedOld, updated)
 }
 func (s *SQLiteStore) TransitionApproval(ctx context.Context, id, tenant string, version int64, from, to types.DurableApprovalStatus, payload []byte) (bool, error) {
 	return s.approvalBackend().transition(ctx, id, tenant, version, from, to, payload)

@@ -193,6 +193,9 @@ approval:
   # consumed/expired 审批的保留天数；设置为0时禁用清理。
   # 环境变量覆盖：AI_AGENT_APPROVAL_RETENTION_DAYS
   retention_days: 30
+  # 迁移期间是否允许读取旧版 v1/v2 审批载荷。全量迁移完成后改为 false。
+  # 环境变量覆盖：AI_AGENT_APPROVAL_ALLOW_LEGACY_PAYLOADS
+  allow_legacy_payloads: true
 
 # 最终答案质量流水线
 answer_pipeline:
