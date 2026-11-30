@@ -31,7 +31,7 @@ func WorkflowGraphViewFromTask(task *types.Task) (WorkflowGraphView, bool) {
 			continue
 		}
 		var checkpoint WorkflowRuntimeCheckpoint
-		if json.Unmarshal([]byte(trace.Observation), &checkpoint) != nil || checkpoint.Version != workflowRuntimeCheckpointVersion {
+		if json.Unmarshal([]byte(trace.Observation), &checkpoint) != nil || !isSupportedWorkflowCheckpointVersion(checkpoint.Version) {
 			return WorkflowGraphView{}, false
 		}
 		graph, err := BuildWorkflowGraph(checkpoint.Route)

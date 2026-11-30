@@ -9,11 +9,16 @@ import (
 )
 
 const (
-	workflowRuntimeCheckpointVersion = 1
-	workflowNodeResultMaxBytes       = 256 * 1024
-	workflowResultsMaxBytes          = 1024 * 1024
-	workflowErrorMaxRunes            = 2048
+	workflowRuntimeCheckpointVersionV1 = 1
+	workflowRuntimeCheckpointVersion   = 2
+	workflowNodeResultMaxBytes         = 256 * 1024
+	workflowResultsMaxBytes            = 1024 * 1024
+	workflowErrorMaxRunes              = 2048
 )
+
+func isSupportedWorkflowCheckpointVersion(version int) bool {
+	return version == workflowRuntimeCheckpointVersionV1 || version == workflowRuntimeCheckpointVersion
+}
 
 type WorkflowNodeState string
 
@@ -274,7 +279,7 @@ func restoreWorkflowExecution(graph WorkflowGraph, route Workflow, digest string
 	if checkpoint == nil {
 		return execution, nil
 	}
-	if checkpoint.Version != workflowRuntimeCheckpointVersion {
+	if !isSupportedWorkflowCheckpointVersion(checkpoint.Version) {
 		return nil, fmt.Errorf("unsupported workflow checkpoint version %d", checkpoint.Version)
 	}
 	if checkpoint.Workflow != graph.Workflow || checkpoint.Route != route || checkpoint.GraphDigest != digest {

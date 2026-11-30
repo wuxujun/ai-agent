@@ -362,6 +362,7 @@ func (c *Coordinator) runBatchParallel(ctx context.Context, task *types.Task, ba
 			r.tr.Evidence = r.ev.Evidence
 		}
 		r.tr.Step = task.StepCount
+		traceIdx := len(task.Trace)
 		task.Trace = append(task.Trace, r.tr)
 		task.StepCount++
 		if audit != nil {
@@ -375,7 +376,10 @@ func (c *Coordinator) runBatchParallel(ctx context.Context, task *types.Task, ba
 			task.StepCount++
 		}
 		if r.ev != nil && !r.failed {
-			evidence = append(evidence, *r.ev)
+			evCopy := *r.ev
+			evCopy.TraceIndex = traceIdx
+			evCopy.TraceAction = r.tr.Action
+			evidence = append(evidence, evCopy)
 		}
 		if r.failed {
 			anyFailed = true
@@ -487,6 +491,7 @@ func (c *Coordinator) runBatchSerial(ctx context.Context, task *types.Task, batc
 			AgentRole:   agentRole,
 		}
 		trace.SetExecutionTiming(start, elapsed)
+		traceIdx := len(task.Trace)
 		task.Trace = append(task.Trace, trace)
 		task.StepCount++
 		if audit != nil {
@@ -501,7 +506,10 @@ func (c *Coordinator) runBatchSerial(ctx context.Context, task *types.Task, batc
 		}
 
 		if ev != nil && !failed {
-			evidence = append(evidence, *ev)
+			evCopy := *ev
+			evCopy.TraceIndex = traceIdx
+			evCopy.TraceAction = trace.Action
+			evidence = append(evidence, evCopy)
 		}
 		if failed {
 			anyFailed = true

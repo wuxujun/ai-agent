@@ -116,15 +116,17 @@ func (c *Coordinator) runReviewedWorkflowDAGFromPlan(ctx context.Context, task *
 				task.Status = types.StatusFailed
 				return WorkflowNodeResult{}, result.Err
 			}
-			return marshalWorkflowNodeResult(researchDAGEvidencePayload{
-				Evidence: result.Evidence, ExecutionComplete: result.Complete, ExecutionReason: result.Reason,
-			})
+			return marshalWorkflowNodeResult(newResearchDAGEvidencePayload(result))
 		case "verify":
 			var payload researchDAGEvidencePayload
 			if decodeErr := decodeWorkflowNodeResult(dependencies["execute"], &payload); decodeErr != nil {
 				return WorkflowNodeResult{}, decodeErr
 			}
-			result, verifyErr := c.runReviewedDAGVerification(nodeCtx, task, teamCfg.Routing, payload, depthPlan)
+			initialEvidence, restoreErr := payload.restoreEvidence(nodeCtx, task)
+			if restoreErr != nil {
+				return WorkflowNodeResult{}, restoreErr
+			}
+			result, verifyErr := c.runReviewedDAGVerification(nodeCtx, task, teamCfg.Routing, initialEvidence, payload.ExecutionComplete, payload.ExecutionReason, depthPlan)
 			if verifyErr != nil {
 				return WorkflowNodeResult{}, verifyErr
 			}
@@ -143,10 +145,8 @@ func (c *Coordinator) runReviewedWorkflowDAGFromPlan(ctx context.Context, task *
 	return nil
 }
 
-func (c *Coordinator) runReviewedDAGVerification(ctx context.Context, task *types.Task, routing WorkflowRoutingConfig, initial researchDAGEvidencePayload, initialPlan *ResearchPlan) (reviewedDAGSynthesisPayload, error) {
-	allEvidence := append([]StepEvidence(nil), initial.Evidence...)
-	executionComplete := initial.ExecutionComplete
-	executionReason := initial.ExecutionReason
+func (c *Coordinator) runReviewedDAGVerification(ctx context.Context, task *types.Task, routing WorkflowRoutingConfig, initialEvidence []StepEvidence, executionComplete bool, executionReason string, initialPlan *ResearchPlan) (reviewedDAGSynthesisPayload, error) {
+	allEvidence := append([]StepEvidence(nil), initialEvidence...)
 	draftConfidence := "low"
 	supported := false
 	depthIterations := 0

@@ -2,6 +2,8 @@ package multiagent
 
 import (
 	"context"
+	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/wuxujun/ai-agent/internal/config"
@@ -177,5 +179,141 @@ func TestCoordinatorReviewedDAGMarksIncompleteExecutionPartial(t *testing.T) {
 	}
 	if task.Status != types.StatusPartial || executor.calls != 1 || len(task.Unresolved) == 0 || task.Unresolved[0] != "max_tool_steps_reached" {
 		t.Fatalf("task=%+v executor_calls=%d", task, executor.calls)
+	}
+}
+
+type largeReviewedDAGExecutor struct {
+	calls int
+	obs   string
+}
+
+func (e *largeReviewedDAGExecutor) Execute(_ context.Context, _ string, step ResearchStep) (*StepEvidence, error) {
+	e.calls++
+	return &StepEvidence{
+		StepID:      step.ID,
+		StepDesc:    step.Description,
+		Action:      step.Action,
+		Observation: e.obs,
+		Evidence:    []types.Evidence{{Path: "large_reviewed.txt", Lines: []string{"line-1"}}},
+	}, nil
+}
+
+type capturingReviewedDAGVerifier struct {
+	calls int
+	seen  [][]StepEvidence
+}
+
+func (v *capturingReviewedDAGVerifier) Finalize(_ context.Context, _ string, evidence []StepEvidence, _ []types.Memory) (*FinalVerificationOutput, error) {
+	v.calls++
+	v.seen = append(v.seen, append([]StepEvidence(nil), evidence...))
+	return &FinalVerificationOutput{FinalAnswer: "verified", EvidenceSummary: "complete", DraftConfidence: "high", Supported: true}, nil
+}
+
+func TestCoordinatorReviewedDAGHandles2MBEvidence(t *testing.T) {
+	configureReviewedDAGTest(t, RuntimeDAG)
+	largeObs := strings.Repeat("B", 2*1024*1024)
+	executor := &largeReviewedDAGExecutor{obs: largeObs}
+	verifier := &capturingReviewedDAGVerifier{}
+	c := &Coordinator{
+		Planner:       reviewedPlanner{},
+		PlanCritic:    &approvingCritic{},
+		Executor:      executor,
+		FinalVerifier: verifier,
+	}
+	task := &types.Task{ID: "reviewed-dag-2mb", Goal: "inspect large", Workspace: t.TempDir(), Status: types.StatusCreated, MaxSteps: 2, ToolBudget: 2}
+
+	if err := c.Run(context.Background(), task); err != nil {
+		t.Fatalf("2MB reviewed DAG failed: %v", err)
+	}
+	if task.Status != types.StatusCompleted || verifier.calls != 1 || len(verifier.seen[0]) != 1 {
+		t.Fatalf("task=%+v verifierCalls=%d seen=%d", task, verifier.calls, len(verifier.seen))
+	}
+	if verifier.seen[0][0].Observation != largeObs {
+		t.Fatalf("verifier observation len=%d, want %d (prefix stripped=%v)", len(verifier.seen[0][0].Observation), len(largeObs), !strings.HasPrefix(verifier.seen[0][0].Observation, "[executor] "))
+	}
+	graph, _ := BuildWorkflowGraph(WorkflowReviewed)
+	summary, _ := graph.Summary()
+	checkpoint, ok := persistedWorkflowRuntimeCheckpoint(task, summary.Digest, WorkflowReviewed)
+	if !ok || checkpoint.Version != workflowRuntimeCheckpointVersion {
+		t.Fatalf("checkpoint=%+v ok=%v", checkpoint, ok)
+	}
+	if len(checkpoint.Results["execute"].Data) >= workflowNodeResultMaxBytes {
+		t.Fatalf("execute node result size=%d exceeds limit", len(checkpoint.Results["execute"].Data))
+	}
+}
+
+func TestCoordinatorReviewedDAGResumesFromV1CheckpointAndUpgradesToV2(t *testing.T) {
+	configureReviewedDAGTest(t, RuntimeDAG)
+	planner := &countingResearchDAGPlanner{}
+	critic := &approvingCritic{}
+	executor := &recordingExecutor{}
+	verifier := &capturingReviewedDAGVerifier{}
+	c := &Coordinator{Planner: planner, PlanCritic: critic, Executor: executor, FinalVerifier: verifier}
+
+	graph, _ := BuildWorkflowGraph(WorkflowReviewed)
+	summary, _ := graph.Summary()
+	teamCfg := GetTeamsConfig()
+	teamDigest := newTeamConfigSnapshot(teamCfg.ActiveTeam, teamCfg.GetActiveTeam()).Digest
+	planResult, err := marshalWorkflowNodeResult(newResearchDAGPlanPayload(&ResearchPlan{
+		ThoughtSummary: "v1 reviewed plan",
+		Steps:          []ResearchStep{{ID: "step-1", Action: "read_file", FilePath: "result.txt"}},
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	approved := true
+	critiqueResult := planResult
+	critiqueResult.Approved = &approved
+	executeResult, err := marshalWorkflowNodeResult(researchDAGEvidencePayload{
+		Evidence:          []StepEvidence{{StepID: "step-1", StepDesc: "v1 exec", Action: "read_file", Observation: "v1 executed evidence"}},
+		ExecutionComplete: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	v1Checkpoint := WorkflowRuntimeCheckpoint{
+		Version:     workflowRuntimeCheckpointVersionV1,
+		Workflow:    WorkflowReviewed,
+		Route:       WorkflowReviewed,
+		GraphDigest: summary.Digest,
+		ActiveTeam:  teamCfg.ActiveTeam,
+		TeamDigest:  teamDigest,
+		States: map[string]WorkflowNodeState{
+			"plan":     WorkflowNodeSucceeded,
+			"critique": WorkflowNodeSucceeded,
+			"execute":  WorkflowNodeSucceeded,
+			"verify":   WorkflowNodePending,
+		},
+		Results: map[string]WorkflowNodeResult{
+			"plan":     planResult,
+			"critique": critiqueResult,
+			"execute":  executeResult,
+		},
+	}
+	encodedV1, err := json.Marshal(v1Checkpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := &types.Task{
+		ID: "reviewed-dag-v1-resume", Goal: "resume reviewed v1", Workspace: t.TempDir(), Status: types.StatusPaused, MaxSteps: 2, ToolBudget: 2,
+		Trace: []types.StepTrace{{
+			Step: 0, Goal: "resume reviewed v1", Action: WorkflowRuntimeCheckpointTraceAction,
+			Query: string(WorkflowReviewed), Observation: string(encodedV1), AgentRole: RolePlanner,
+		}},
+		StepCount: 1,
+	}
+
+	if err := c.Run(context.Background(), task); err != nil {
+		t.Fatalf("reviewed v1 resume failed: %v", err)
+	}
+	if planner.planCalls != 0 || critic.calls != 0 || executor.calls != 0 || verifier.calls != 1 {
+		t.Fatalf("expected no re-plan/critic/execute, got plan=%d critic=%d execute=%d verify=%d", planner.planCalls, critic.calls, executor.calls, verifier.calls)
+	}
+	if task.Status != types.StatusCompleted || len(verifier.seen[0]) != 1 || verifier.seen[0][0].Observation != "v1 executed evidence" {
+		t.Fatalf("task=%+v seen=%+v", task, verifier.seen)
+	}
+	upgraded, ok := persistedWorkflowRuntimeCheckpoint(task, summary.Digest, WorkflowReviewed, teamDigest)
+	if !ok || upgraded.Version != workflowRuntimeCheckpointVersion {
+		t.Fatalf("expected upgraded v2 checkpoint, got %+v ok=%v", upgraded, ok)
 	}
 }

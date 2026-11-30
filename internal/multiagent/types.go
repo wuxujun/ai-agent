@@ -82,6 +82,11 @@ type StepEvidence struct {
 	// instead of parsing Observation strings, avoiding false positives when
 	// legitimate content contains words like "error" or "not found".
 	Failed bool `json:"failed,omitempty"`
+	// TraceIndex records the 0-based position of the corresponding StepTrace
+	// in task.Trace so DAG checkpoints can reference evidence without embedding
+	// large observations or evidence slices.
+	TraceIndex  int    `json:"-"`
+	TraceAction string `json:"-"`
 }
 
 // WriterOutput is the draft answer produced by the WriterAgent. DraftConfidence

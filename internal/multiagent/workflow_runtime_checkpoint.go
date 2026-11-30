@@ -71,7 +71,7 @@ func persistedWorkflowRuntimeCheckpoint(task *types.Task, graphDigest string, ro
 		if json.Unmarshal([]byte(trace.Observation), &checkpoint) != nil {
 			continue
 		}
-		if checkpoint.Version == workflowRuntimeCheckpointVersion && checkpoint.GraphDigest == graphDigest && checkpoint.Route == route && (expectedTeamDigest == "" || checkpoint.TeamDigest == expectedTeamDigest) {
+		if isSupportedWorkflowCheckpointVersion(checkpoint.Version) && checkpoint.GraphDigest == graphDigest && checkpoint.Route == route && (expectedTeamDigest == "" || checkpoint.TeamDigest == expectedTeamDigest) {
 			return checkpoint, true
 		}
 	}
