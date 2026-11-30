@@ -176,3 +176,211 @@ func TestDeleteConsoleSessionRequiresNonemptyCSRF(t *testing.T) {
 		t.Fatal("empty CSRF values accepted")
 	}
 }
+
+func resetConsoleRevocationsForTest(t *testing.T) {
+	t.Helper()
+	revokedConsoleSessions = newConsoleRevocationStore()
+	t.Cleanup(func() {
+		revokedConsoleSessions = newConsoleRevocationStore()
+	})
+}
+
+func TestConsoleSession_RevocationOnLogoutAndBeforeLogout(t *testing.T) {
+	resetConsoleRevocationsForTest(t)
+	t.Setenv("AI_AGENT_CONSOLE_SESSION_KEY", base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x67}, 32)))
+	t.Setenv("AI_AGENT_CONSOLE_SESSION_PREVIOUS_KEYS", "")
+
+	introspection := testIntrospectionConfig()
+	introspection.CacheTTLSeconds = 0
+	t.Cleanup(config.OverrideForTesting(func(cfg *config.Config) {
+		cfg.API.Auth = config.APIAuthConfig{Mode: "introspection", Introspection: introspection}
+		cfg.API.Tenants = map[string]config.APITenantConfig{"tenant-a": {}}
+	}))
+	installTestIntrospector(t, introspection, nil, func(req *http.Request) (int, string) {
+		if req.Header.Get("Authorization") != "Bearer session-token" {
+			return http.StatusUnauthorized, `{}`
+		}
+		return http.StatusOK, `{"iss":"https://issuer.example","data":{"active":true,"userid":"tenant-a","aud":"ai-agent","exp":` + expirationAfter(time.Hour) + `}}`
+	})
+
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	router.GET("/console/session", getConsoleSession)
+	router.POST("/console/session", createConsoleSession)
+	router.DELETE("/console/session", deleteConsoleSession)
+	api := router.Group("/api")
+	api.Use(ConsoleSessionMiddleware())
+	api.Use(AuthMiddleware())
+	api.GET("/ping-auth", func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{"tenant_id": principalFromGin(c).TenantID})
+	})
+
+	// 1. Login to obtain encrypted console cookie and CSRF token.
+	loginReq := httptest.NewRequest(http.MethodPost, "http://example.test/console/session", strings.NewReader(`{"token":"session-token"}`))
+	loginReq.Header.Set("Content-Type", "application/json")
+	loginResp := httptest.NewRecorder()
+	router.ServeHTTP(loginResp, loginReq)
+	if loginResp.Code != http.StatusOK {
+		t.Fatalf("login status = %d, want 200", loginResp.Code)
+	}
+	cookies := loginResp.Result().Cookies()
+	if len(cookies) != 1 || cookies[0].Name != consoleCookieName {
+		t.Fatalf("expected console cookie, got %+v", cookies)
+	}
+	sessionCookie := cookies[0]
+
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Request = httptest.NewRequest(http.MethodGet, "/", nil)
+	ctx.Request.AddCookie(sessionCookie)
+	parsed, err := readConsoleSession(ctx)
+	if err != nil || parsed.SessionID == "" {
+		t.Fatalf("expected non-empty SessionID, err=%v", err)
+	}
+
+	// 2. Before logout, the cookie works for both /console/session and /api/*.
+	getSessBefore := httptest.NewRequest(http.MethodGet, "http://example.test/console/session", nil)
+	getSessBefore.AddCookie(sessionCookie)
+	wSessBefore := httptest.NewRecorder()
+	router.ServeHTTP(wSessBefore, getSessBefore)
+	if wSessBefore.Code != http.StatusOK {
+		t.Fatalf("/console/session before logout = %d, want 200", wSessBefore.Code)
+	}
+
+	apiBefore := httptest.NewRequest(http.MethodGet, "http://example.test/api/ping-auth", nil)
+	apiBefore.AddCookie(sessionCookie)
+	wAPIBefore := httptest.NewRecorder()
+	router.ServeHTTP(wAPIBefore, apiBefore)
+	if wAPIBefore.Code != http.StatusOK {
+		t.Fatalf("/api/ping-auth before logout = %d, want 200", wAPIBefore.Code)
+	}
+
+	// 3. Logout revokes the session ID on the server.
+	logoutReq := httptest.NewRequest(http.MethodDelete, "http://example.test/console/session", nil)
+	logoutReq.AddCookie(sessionCookie)
+	logoutReq.Header.Set("X-Console-CSRF", parsed.CSRFToken)
+	wLogout := httptest.NewRecorder()
+	router.ServeHTTP(wLogout, logoutReq)
+	if wLogout.Code != http.StatusNoContent {
+		t.Fatalf("logout status = %d, want 204", wLogout.Code)
+	}
+
+	// 4. Replaying the stolen cookie after logout is rejected on both /console/session and /api/*.
+	getSessAfter := httptest.NewRequest(http.MethodGet, "http://example.test/console/session", nil)
+	getSessAfter.AddCookie(sessionCookie)
+	wSessAfter := httptest.NewRecorder()
+	router.ServeHTTP(wSessAfter, getSessAfter)
+	if wSessAfter.Code != http.StatusUnauthorized {
+		t.Fatalf("/console/session after logout = %d, want 401", wSessAfter.Code)
+	}
+
+	apiAfter := httptest.NewRequest(http.MethodGet, "http://example.test/api/ping-auth", nil)
+	apiAfter.AddCookie(sessionCookie)
+	wAPIAfter := httptest.NewRecorder()
+	router.ServeHTTP(wAPIAfter, apiAfter)
+	if wAPIAfter.Code != http.StatusUnauthorized {
+		t.Fatalf("/api/ping-auth after logout = %d, want 401", wAPIAfter.Code)
+	}
+}
+
+func TestConsoleRevocationStore_CleansExpiredEntries(t *testing.T) {
+	now := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
+	store := &consoleRevocationStore{
+		entries: make(map[string]time.Time),
+		now:     func() time.Time { return now },
+	}
+
+	store.revoke("expired-1", now.Add(5*time.Minute))
+	store.revoke("active-1", now.Add(2*time.Hour))
+	if !store.isRevoked("expired-1") || !store.isRevoked("active-1") {
+		t.Fatal("expected both sessions to be revoked initially")
+	}
+
+	// Advance time past expired-1's expiry; triggering another revoke prunes expired-1.
+	now = now.Add(10 * time.Minute)
+	store.revoke("active-2", now.Add(time.Hour))
+
+	store.mu.Lock()
+	_, expiredStillPresent := store.entries["expired-1"]
+	_, active1Present := store.entries["active-1"]
+	_, active2Present := store.entries["active-2"]
+	store.mu.Unlock()
+
+	if expiredStillPresent {
+		t.Fatal("expected expired revocation entry to be pruned")
+	}
+	if !active1Present || !active2Present {
+		t.Fatal("expected non-expired revocation entries to remain")
+	}
+}
+
+func TestConsoleSession_KeyRotationAndMalformedPreviousKeys(t *testing.T) {
+	resetConsoleRevocationsForTest(t)
+	oldKey := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x11}, 32))
+	newKey := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x22}, 32))
+
+	// 1. Primary key only: encrypt and decrypt works as before.
+	t.Setenv("AI_AGENT_CONSOLE_SESSION_KEY", oldKey)
+	t.Setenv("AI_AGENT_CONSOLE_SESSION_PREVIOUS_KEYS", "")
+	oldCookie, err := encryptConsoleSession(consoleSession{
+		SessionID: "sess-old",
+		Token:     "old-token",
+		TenantID:  "tenant-a",
+		CSRFToken: "csrf-old",
+		ExpiresAt: time.Now().Add(time.Hour),
+	})
+	if err != nil {
+		t.Fatalf("encrypt with primary key failed: %v", err)
+	}
+
+	// 2. Rotate primary key without previous key: old cookie fails to decrypt.
+	t.Setenv("AI_AGENT_CONSOLE_SESSION_KEY", newKey)
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Request = httptest.NewRequest(http.MethodGet, "/", nil)
+	ctx.Request.AddCookie(&http.Cookie{Name: consoleCookieName, Value: oldCookie})
+	if _, err := readConsoleSession(ctx); err == nil {
+		t.Fatal("expected old cookie to fail without previous keys configured")
+	}
+
+	// 3. Configure previous keys: old cookie decrypts, and new sessions encrypt with new primary key.
+	t.Setenv("AI_AGENT_CONSOLE_SESSION_PREVIOUS_KEYS", oldKey)
+	gotOld, err := readConsoleSession(ctx)
+	if err != nil || gotOld.SessionID != "sess-old" || gotOld.Token != "old-token" {
+		t.Fatalf("expected old cookie to decrypt with previous key, got %+v err=%v", gotOld, err)
+	}
+
+	newCookie, err := encryptConsoleSession(consoleSession{
+		SessionID: "sess-new",
+		Token:     "new-token",
+		TenantID:  "tenant-a",
+		CSRFToken: "csrf-new",
+		ExpiresAt: time.Now().Add(time.Hour),
+	})
+	if err != nil {
+		t.Fatalf("encrypt with rotated primary key failed: %v", err)
+	}
+	ctxNew, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctxNew.Request = httptest.NewRequest(http.MethodGet, "/", nil)
+	ctxNew.Request.AddCookie(&http.Cookie{Name: consoleCookieName, Value: newCookie})
+	gotNew, err := readConsoleSession(ctxNew)
+	if err != nil || gotNew.SessionID != "sess-new" || gotNew.Token != "new-token" {
+		t.Fatalf("expected new cookie to decrypt with primary key, got %+v err=%v", gotNew, err)
+	}
+	// Verify new cookie was encrypted with newKey (not oldKey).
+	t.Setenv("AI_AGENT_CONSOLE_SESSION_KEY", oldKey)
+	t.Setenv("AI_AGENT_CONSOLE_SESSION_PREVIOUS_KEYS", "")
+	if _, err := readConsoleSession(ctxNew); err == nil {
+		t.Fatal("expected new cookie to be encrypted with newKey, not oldKey")
+	}
+
+	// 4. Malformed previous keys must fail closed (both encrypt and decrypt).
+	t.Setenv("AI_AGENT_CONSOLE_SESSION_KEY", newKey)
+	for _, bad := range []string{"not-valid-base64!!!", base64.StdEncoding.EncodeToString([]byte("too-short")), oldKey + ",invalid"} {
+		t.Setenv("AI_AGENT_CONSOLE_SESSION_PREVIOUS_KEYS", bad)
+		if _, err := encryptConsoleSession(consoleSession{SessionID: "x", Token: "t", TenantID: "a", CSRFToken: "c", ExpiresAt: time.Now().Add(time.Hour)}); err == nil {
+			t.Fatalf("expected encrypt to fail closed for malformed previous keys %q", bad)
+		}
+		if _, err := readConsoleSession(ctxNew); err == nil {
+			t.Fatalf("expected readConsoleSession to fail closed for malformed previous keys %q", bad)
+		}
+	}
+}

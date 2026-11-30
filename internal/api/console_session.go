@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -22,16 +23,105 @@ import (
 
 const consoleCookieName = "ai_agent_console"
 const consoleSessionLifetime = 8 * time.Hour
+const maxRevokedConsoleSessions = 4096
 
 type consoleSession struct {
+	SessionID string    `json:"session_id"`
 	Token     string    `json:"token"`
 	TenantID  string    `json:"tenant_id"`
 	CSRFToken string    `json:"csrf_token"`
 	ExpiresAt time.Time `json:"expires_at"`
 }
 
-func consoleAEAD() (cipher.AEAD, error) {
-	key, err := base64.StdEncoding.DecodeString(strings.TrimSpace(os.Getenv("AI_AGENT_CONSOLE_SESSION_KEY")))
+// consoleRevocationStore tracks logged-out console session IDs until their
+// original expiration time. It is a single-process in-memory structure; in a
+// multi-instance deployment, revocations are not synchronized across instances
+// (a known architectural limitation).
+type consoleRevocationStore struct {
+	mu      sync.Mutex
+	entries map[string]time.Time
+	now     func() time.Time
+}
+
+func newConsoleRevocationStore() *consoleRevocationStore {
+	return &consoleRevocationStore{
+		entries: make(map[string]time.Time),
+		now:     time.Now,
+	}
+}
+
+var revokedConsoleSessions = newConsoleRevocationStore()
+
+func (s *consoleRevocationStore) currentTime() time.Time {
+	if s.now != nil {
+		return s.now()
+	}
+	return time.Now()
+}
+
+func (s *consoleRevocationStore) revoke(sessionID string, expiresAt time.Time) {
+	if sessionID == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.currentTime()
+	if !expiresAt.After(now) {
+		return
+	}
+	s.pruneExpiredLocked(now)
+	if len(s.entries) >= maxRevokedConsoleSessions {
+		s.evictOldestLocked()
+	}
+	s.entries[sessionID] = expiresAt
+}
+
+func (s *consoleRevocationStore) isRevoked(sessionID string) bool {
+	if sessionID == "" {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	expiresAt, ok := s.entries[sessionID]
+	if !ok {
+		return false
+	}
+	if !expiresAt.After(s.currentTime()) {
+		delete(s.entries, sessionID)
+		return false
+	}
+	return true
+}
+
+func (s *consoleRevocationStore) pruneExpiredLocked(now time.Time) {
+	for id, expiresAt := range s.entries {
+		if !expiresAt.After(now) {
+			delete(s.entries, id)
+		}
+	}
+}
+
+func (s *consoleRevocationStore) evictOldestLocked() {
+	var oldestID string
+	var oldestExpiry time.Time
+	hasOldest := false
+	for id, expiresAt := range s.entries {
+		if !hasOldest || expiresAt.Before(oldestExpiry) {
+			oldestID, oldestExpiry, hasOldest = id, expiresAt, true
+		}
+	}
+	if hasOldest {
+		delete(s.entries, oldestID)
+	}
+}
+
+type consoleKeyring struct {
+	primary    cipher.AEAD
+	decryptors []cipher.AEAD
+}
+
+func consoleAEADFromBase64(encoded string) (cipher.AEAD, error) {
+	key, err := base64.StdEncoding.DecodeString(strings.TrimSpace(encoded))
 	if err != nil || len(key) != 32 {
 		return nil, errors.New("console session key is unavailable")
 	}
@@ -42,8 +132,30 @@ func consoleAEAD() (cipher.AEAD, error) {
 	return cipher.NewGCM(block)
 }
 
+func consoleKeyringFromEnv() (consoleKeyring, error) {
+	primary, err := consoleAEADFromBase64(os.Getenv("AI_AGENT_CONSOLE_SESSION_KEY"))
+	if err != nil {
+		return consoleKeyring{}, err
+	}
+	decryptors := []cipher.AEAD{primary}
+	if rawPrevious := strings.TrimSpace(os.Getenv("AI_AGENT_CONSOLE_SESSION_PREVIOUS_KEYS")); rawPrevious != "" {
+		for _, item := range strings.Split(rawPrevious, ",") {
+			trimmed := strings.TrimSpace(item)
+			if trimmed == "" {
+				continue
+			}
+			aead, prevErr := consoleAEADFromBase64(trimmed)
+			if prevErr != nil {
+				return consoleKeyring{}, errors.New("previous console session key is invalid")
+			}
+			decryptors = append(decryptors, aead)
+		}
+	}
+	return consoleKeyring{primary: primary, decryptors: decryptors}, nil
+}
+
 func encryptConsoleSession(session consoleSession) (string, error) {
-	aead, err := consoleAEAD()
+	keyring, err := consoleKeyringFromEnv()
 	if err != nil {
 		return "", err
 	}
@@ -51,11 +163,11 @@ func encryptConsoleSession(session consoleSession) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	nonce := make([]byte, aead.NonceSize())
+	nonce := make([]byte, keyring.primary.NonceSize())
 	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
 		return "", err
 	}
-	sealed := aead.Seal(nonce, nonce, plain, nil)
+	sealed := keyring.primary.Seal(nonce, nonce, plain, nil)
 	return base64.RawURLEncoding.EncodeToString(sealed), nil
 }
 
@@ -65,17 +177,32 @@ func readConsoleSession(c *gin.Context) (consoleSession, error) {
 	if err != nil || len(cookie) > 4096 {
 		return session, errors.New("console session is missing")
 	}
-	aead, err := consoleAEAD()
+	keyring, err := consoleKeyringFromEnv()
 	if err != nil {
 		return session, err
 	}
 	sealed, err := base64.RawURLEncoding.DecodeString(cookie)
-	if err != nil || len(sealed) <= aead.NonceSize() {
+	if err != nil {
 		return session, errors.New("console session is invalid")
 	}
-	plain, err := aead.Open(nil, sealed[:aead.NonceSize()], sealed[aead.NonceSize():], nil)
-	if err != nil || json.Unmarshal(plain, &session) != nil || session.Token == "" || session.TenantID == "" || session.CSRFToken == "" || !session.ExpiresAt.After(time.Now()) {
+	var plain []byte
+	decrypted := false
+	for _, aead := range keyring.decryptors {
+		if len(sealed) <= aead.NonceSize() {
+			continue
+		}
+		opened, openErr := aead.Open(nil, sealed[:aead.NonceSize()], sealed[aead.NonceSize():], nil)
+		if openErr == nil {
+			plain = opened
+			decrypted = true
+			break
+		}
+	}
+	if !decrypted || json.Unmarshal(plain, &session) != nil || session.Token == "" || session.TenantID == "" || session.CSRFToken == "" || !session.ExpiresAt.After(revokedConsoleSessions.currentTime()) {
 		return consoleSession{}, errors.New("console session is invalid")
+	}
+	if session.SessionID != "" && revokedConsoleSessions.isRevoked(session.SessionID) {
+		return consoleSession{}, errors.New("console session has been revoked")
 	}
 	return session, nil
 }
@@ -155,12 +282,23 @@ func createConsoleSession(c *gin.Context) {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid credential"})
 		return
 	}
+	sessionID, err := randomConsoleToken()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "session creation failed"})
+		return
+	}
 	csrfToken, err := randomConsoleToken()
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "session creation failed"})
 		return
 	}
-	session := consoleSession{Token: token, TenantID: identity.TenantID, CSRFToken: csrfToken, ExpiresAt: time.Now().Add(consoleSessionLifetime)}
+	session := consoleSession{
+		SessionID: sessionID,
+		Token:     token,
+		TenantID:  identity.TenantID,
+		CSRFToken: csrfToken,
+		ExpiresAt: revokedConsoleSessions.currentTime().Add(consoleSessionLifetime),
+	}
 	cookie, err := encryptConsoleSession(session)
 	if err != nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "console session is not configured"})
@@ -204,9 +342,12 @@ func deleteConsoleSession(c *gin.Context) {
 		return
 	}
 	session, err := readConsoleSession(c)
-	if err == nil && !validConsoleCSRF(c.GetHeader("X-Console-CSRF"), session.CSRFToken) {
-		c.JSON(http.StatusForbidden, gin.H{"error": "invalid CSRF token"})
-		return
+	if err == nil {
+		if !validConsoleCSRF(c.GetHeader("X-Console-CSRF"), session.CSRFToken) {
+			c.JSON(http.StatusForbidden, gin.H{"error": "invalid CSRF token"})
+			return
+		}
+		revokedConsoleSessions.revoke(session.SessionID, session.ExpiresAt)
 	}
 	setConsoleCookie(c, "", -1)
 	c.Status(http.StatusNoContent)
