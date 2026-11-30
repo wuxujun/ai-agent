@@ -501,6 +501,9 @@ mcp:
   #     # Reads the credential from this environment variable. A bare token is
   #     # sent as Bearer; a value containing a scheme is preserved as-is.
   #     authorization_env: "GITHUB_MCP_AUTHORIZATION"
+  #     # Empty/omitted allows all tenants, including calls without tenant context.
+  #     # Non-empty requires a trusted tenant context matching this list; restart required.
+  #     allowed_tenants: ["project_a"]
   #     # Defaults to "mcp_<name>", producing e.g. mcp_github_search_code.
   #     tool_prefix: "mcp_github"
   #     # Remote tools default to high risk and therefore require approval.

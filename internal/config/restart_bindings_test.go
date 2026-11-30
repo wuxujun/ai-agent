@@ -4,6 +4,8 @@ import (
 	"errors"
 	"os"
 	"testing"
+
+	"github.com/spf13/viper"
 )
 
 func TestRestartGuardCoversStartupBindingsAndAllowsDynamicSettings(t *testing.T) {
@@ -84,6 +86,50 @@ func TestRestartGuardTreatsEmptyMCPListsAsEquivalent(t *testing.T) {
 		}
 		if err := validateRestartRequiredReload(old, next); err != nil {
 			t.Fatalf("empty MCP list changed startup bindings: %v", err)
+		}
+	}
+}
+
+func TestMCPAllowedTenantsReloadRequiresRestart(t *testing.T) {
+	path, _ := loadBrainReloadFixture(t)
+	withTenants := func(tenants string) []byte {
+		return append(brainReloadConfig("./data/brain"), []byte("\nmcp:\n  servers:\n    - name: shared\n      url: https://mcp.example.test/mcp\n      allowed_tenants: "+tenants+"\n")...)
+	}
+	if err := os.WriteFile(path, withTenants("[tenant-a]"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := viper.ReadInConfig(); err != nil {
+		t.Fatal(err)
+	}
+	initial, err := unmarshalConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := initial.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	globalConfig = initial
+	mu.Unlock()
+	// An unchanged MCP binding permits other dynamic configuration reloads.
+	valid := append(withTenants("[tenant-a]"), []byte("\nwiki:\n  search_top_k: 9\n")...)
+	if err := os.WriteFile(path, valid, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := Reload(); err != nil || Get().Wiki.SearchTopK != 9 {
+		t.Fatalf("valid reload failed: %v", err)
+	}
+	before, revision := Get(), configRevision
+	for _, tenants := range []string{"[tenant-b]", "[]", "['']"} {
+		if err := os.WriteFile(path, withTenants(tenants), 0644); err != nil {
+			t.Fatal(err)
+		}
+		_, _, err := Reload()
+		if err == nil || (tenants != "['']" && !errors.Is(err, ErrRestartRequired)) {
+			t.Fatalf("reload with allowed_tenants=%s error=%v", tenants, err)
+		}
+		if Get() != before || configRevision != revision || Get().MCP.Servers[0].AllowedTenants[0] != "tenant-a" {
+			t.Fatal("rejected reload changed the previous snapshot")
 		}
 	}
 }

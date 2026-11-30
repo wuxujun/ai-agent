@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"unicode/utf8"
 
@@ -56,6 +57,55 @@ func TestRegisterMCPTools_MultipleServersAreNamespacedAndCallable(t *testing.T) 
 	}
 }
 
+func TestMCPAllowedTenants(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		allowed []string
+		ctx     context.Context
+		wantErr string
+	}{
+		{"unrestricted without identity", nil, context.Background(), ""},
+		{"unrestricted tenant", []string{}, WithRetrievalExecutionContext(context.Background(), "task", "tenant-b"), ""},
+		{"allowed tenant", []string{"tenant-b", "tenant-a"}, WithRetrievalExecutionContext(context.Background(), "task", "tenant-a"), ""},
+		{"denied tenant", []string{"tenant-a"}, WithRetrievalExecutionContext(context.Background(), "task", "tenant-b"), "tenant is not in allowed_tenants"},
+		{"missing context", []string{"tenant-a"}, context.Background(), "trusted tenant execution context is required"},
+		{"empty tenant", []string{"tenant-a"}, WithRetrievalExecutionContext(context.Background(), "task", ""), "trusted tenant execution context is required"},
+		{"blank tenant", []string{"tenant-a"}, WithRetrievalExecutionContext(context.Background(), "task", " "), "trusted tenant execution context is required"},
+		{"missing task", []string{"tenant-a"}, WithRetrievalExecutionContext(context.Background(), "", "tenant-a"), "trusted tenant execution context is required"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			server := newMCPTestServer(t, "tenant-session", "search", "found", func() { calls.Add(1) })
+			defer server.Close()
+			registry := NewRegistry()
+			allowed := append([]string(nil), tc.allowed...)
+			manager, _, err := RegisterMCPTools(t.Context(), []config.MCPServerConfig{{Name: "tenant", URL: server.URL, AllowPrivateNetwork: true, AllowedTenants: allowed}}, registry)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer manager.Close(context.Background())
+			// Registration owns its allowlist; later caller mutations cannot
+			// change execution authorization.
+			if len(allowed) > 0 {
+				allowed[0] = "tenant-b"
+			}
+			tool, ok := registry.Get("mcp_tenant_search")
+			if !ok {
+				t.Fatal("tool was not registered")
+			}
+			// A request parameter cannot supply or override trusted identity.
+			result, err := tool.Execute(tc.ctx, "tenant-a", map[string]any{"query": "lookup", "tenant_id": "tenant-a"})
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), "access denied") || !strings.Contains(err.Error(), tc.wantErr) || result != nil || calls.Load() != 0 {
+					t.Fatalf("result=%+v error=%v upstream calls=%d", result, err, calls.Load())
+				}
+			} else if err != nil || result == nil || result.Observation != "found" || calls.Load() != 1 {
+				t.Fatalf("result=%+v error=%v upstream calls=%d", result, err, calls.Load())
+			}
+		})
+	}
+}
+
 func TestRegisterMCPTools_OptionalFailureIsIsolated(t *testing.T) {
 	healthy := newMCPTestServer(t, "healthy-session", "ping", "pong")
 	defer healthy.Close()
@@ -89,7 +139,7 @@ func TestRegisterMCPTools_RequiredFailureReturnsError(t *testing.T) {
 	}
 }
 
-func newMCPTestServer(t *testing.T, sessionID, toolName, toolResult string) *httptest.Server {
+func newMCPTestServer(t *testing.T, sessionID, toolName, toolResult string, onCall ...func()) *httptest.Server {
 	t.Helper()
 	return httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		if request.Method == http.MethodDelete {
@@ -119,6 +169,9 @@ func newMCPTestServer(t *testing.T, sessionID, toolName, toolResult string) *htt
 		case "tools/list":
 			fmt.Fprintf(writer, `{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":%q,"description":"test tool","inputSchema":{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}}]}}`, toolName)
 		case "tools/call":
+			for _, observe := range onCall {
+				observe()
+			}
 			fmt.Fprintf(writer, `{"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":%q}]}}`, toolResult)
 		default:
 			http.Error(writer, "unexpected method", http.StatusBadRequest)

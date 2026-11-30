@@ -130,14 +130,15 @@ func RegisterMCPTools(ctx context.Context, servers []config.MCPServerConfig, reg
 			}
 			remote.InputSchema = cleaned
 			registry.Register(&mcpRemoteTool{
-				localName:   localMCPToolName(prefix, remote.Name),
-				remoteName:  remote.Name,
-				serverName:  name,
-				description: remote.Description,
-				properties:  cloneMap(remote.Properties()),
-				required:    remote.Required(),
-				risk:        mcpRiskLevel(server.config.RiskLevel),
-				client:      server.client,
+				localName:      localMCPToolName(prefix, remote.Name),
+				remoteName:     remote.Name,
+				serverName:     name,
+				description:    remote.Description,
+				properties:     cloneMap(remote.Properties()),
+				required:       remote.Required(),
+				risk:           mcpRiskLevel(server.config.RiskLevel),
+				client:         server.client,
+				allowedTenants: append([]string(nil), server.config.AllowedTenants...),
 			})
 			summary.ToolsRegistered++
 		}
@@ -223,14 +224,15 @@ func (m *MCPManager) Close(ctx context.Context) error {
 }
 
 type mcpRemoteTool struct {
-	localName   string
-	remoteName  string
-	serverName  string
-	description string
-	properties  map[string]any
-	required    []string
-	risk        types.RiskLevel
-	client      *mcpclient.Client
+	localName      string
+	remoteName     string
+	serverName     string
+	description    string
+	properties     map[string]any
+	required       []string
+	risk           types.RiskLevel
+	client         *mcpclient.Client
+	allowedTenants []string
 }
 
 func (t *mcpRemoteTool) IsMCPTool() bool { return true }
@@ -263,6 +265,22 @@ func (t *mcpRemoteTool) Validate(params map[string]any) error {
 }
 
 func (t *mcpRemoteTool) Execute(ctx context.Context, _ string, params map[string]interface{}) (*ToolResult, error) {
+	if len(t.allowedTenants) > 0 {
+		exec, err := retrievalExecutionFromContext(ctx)
+		if err != nil || strings.TrimSpace(exec.TenantID) == "" {
+			return nil, fmt.Errorf("MCP server %q access denied: trusted tenant execution context is required", t.serverName)
+		}
+		allowed := false
+		for _, tenantID := range t.allowedTenants {
+			if exec.TenantID == tenantID {
+				allowed = true
+				break
+			}
+		}
+		if !allowed {
+			return nil, fmt.Errorf("MCP server %q access denied: tenant is not in allowed_tenants", t.serverName)
+		}
+	}
 	if err := t.Validate(params); err != nil {
 		return nil, err
 	}

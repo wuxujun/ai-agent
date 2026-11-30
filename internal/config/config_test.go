@@ -1539,6 +1539,7 @@ mcp:
     - name: github
       url: https://mcp.example.test/mcp
       authorization_env: GITHUB_MCP_AUTHORIZATION
+      allowed_tenants: [tenant-a, tenant-b]
       tool_prefix: corp_github
       risk_level: high
       timeout_seconds: 12
@@ -1557,12 +1558,19 @@ mcp:
 		t.Fatalf("MCP servers = %+v", cfg.MCP.Servers)
 	}
 	server := cfg.MCP.Servers[0]
+	if !reflect.DeepEqual(server.AllowedTenants, []string{"tenant-a", "tenant-b"}) {
+		t.Fatalf("decoded allowed_tenants = %v", server.AllowedTenants)
+	}
 	if server.Name != "github" || server.AuthorizationEnv != "GITHUB_MCP_AUTHORIZATION" || server.ToolPrefix != "corp_github" || !server.Required || server.TimeoutSeconds != 12 {
 		t.Fatalf("decoded MCP server = %+v", server)
 	}
 
 	cloned := cloneConfig(cfg)
 	cloned.MCP.Servers[0].Name = "changed"
+	cloned.MCP.Servers[0].AllowedTenants[0] = "changed"
+	if cfg.MCP.Servers[0].AllowedTenants[0] != "tenant-a" {
+		t.Fatal("cloneConfig shared MCP tenant allowlist backing array")
+	}
 	if cfg.MCP.Servers[0].Name != "github" {
 		t.Fatal("cloneConfig shared MCP server backing array")
 	}
@@ -1581,6 +1589,8 @@ func TestMCPServerValidation(t *testing.T) {
 		{name: "negative max tools", servers: []MCPServerConfig{{Name: "one", URL: "https://one.test/mcp", MaxTools: -1}}},
 		{name: "invalid risk", servers: []MCPServerConfig{{Name: "one", URL: "https://one.test/mcp", RiskLevel: "medium"}}},
 		{name: "invalid prefix", servers: []MCPServerConfig{{Name: "one", URL: "https://one.test/mcp", ToolPrefix: "bad prefix"}}},
+		{name: "empty tenant", servers: []MCPServerConfig{{Name: "one", URL: "https://one.test/mcp", AllowedTenants: []string{""}}}},
+		{name: "untrimmed tenant", servers: []MCPServerConfig{{Name: "one", URL: "https://one.test/mcp", AllowedTenants: []string{" tenant-a "}}}},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

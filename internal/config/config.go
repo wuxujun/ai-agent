@@ -386,6 +386,8 @@ type MCPServerConfig struct {
 	Disabled            bool   `mapstructure:"disabled"`
 	Required            bool   `mapstructure:"required"`
 	AllowPrivateNetwork bool   `mapstructure:"allow_private_network"`
+	// Empty preserves shared access; a non-empty list requires a bound tenant.
+	AllowedTenants []string `mapstructure:"allowed_tenants"`
 }
 
 // LLMEndpointConfig is a provider/model profile used by a specific LLM scene.
@@ -1013,6 +1015,9 @@ func cloneConfig(source *Config) *Config {
 		cloned.LLM.Scenes[scene] = cloneLLMEndpoint(endpoint)
 	}
 	cloned.MCP.Servers = append([]MCPServerConfig(nil), source.MCP.Servers...)
+	for i := range cloned.MCP.Servers {
+		cloned.MCP.Servers[i].AllowedTenants = slices.Clone(source.MCP.Servers[i].AllowedTenants)
+	}
 	return &cloned
 }
 
@@ -2000,6 +2005,11 @@ func (c *Config) Validate() error {
 		}
 		if server.MaxTools < 0 {
 			return fmt.Errorf("mcp server %q max_tools must be >= 0", name)
+		}
+		for _, tenantID := range server.AllowedTenants {
+			if tenantID == "" || strings.TrimSpace(tenantID) != tenantID {
+				return fmt.Errorf("mcp server %q allowed_tenants entries must be non-empty and trimmed", name)
+			}
 		}
 		switch strings.ToLower(strings.TrimSpace(server.RiskLevel)) {
 		case "", "low", "high":
