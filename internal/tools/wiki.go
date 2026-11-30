@@ -469,7 +469,7 @@ func (t *wikiSearchTool) Execute(ctx context.Context, _ string, params map[strin
 		return nil, errors.New("wiki_search corpus is invalid")
 	}
 	scope := WikiScope{TaskID: exec.TaskID, TenantID: exec.TenantID, BrainProjectID: exec.BrainProjectID, BrainSnapshotID: exec.BrainSnapshotID, BrainWatermark: exec.BrainWatermark}
-	space, err := wikiSpaceForScope(exec.TenantID, t.corpus, scope)
+	space, err := wikiSpaceForScope(exec.TenantID, t.corpus, scope, corpus)
 	if err != nil {
 		return nil, err
 	}
@@ -584,9 +584,13 @@ func (t *wikiFetchTool) Execute(ctx context.Context, _ string, params map[string
 		return nil, err
 	}
 	scope := WikiScope{TaskID: exec.TaskID, TenantID: exec.TenantID, BrainProjectID: exec.BrainProjectID, BrainSnapshotID: exec.BrainSnapshotID, BrainWatermark: exec.BrainWatermark}
-	space, err := wikiSpaceForScope(exec.TenantID, t.corpus, scope)
-	if err != nil {
-		return nil, err
+	space := ""
+	strict := config.Get().API.Auth.RequireTenantWikiSpace
+	if !strict {
+		space, err = wikiSpaceForScope(exec.TenantID, t.corpus, scope, "wiki")
+		if err != nil {
+			return nil, err
+		}
 	}
 	ids := stringSliceParameter(params, "ids")
 	taskKey := wikiTaskKey(exec)
@@ -594,13 +598,28 @@ func (t *wikiFetchTool) Execute(ctx context.Context, _ string, params map[string
 	if err != nil {
 		return nil, err
 	}
+	spaces := make([]string, len(candidates))
+	for i, candidate := range candidates {
+		spaces[i] = space
+		if strict {
+			source := "wiki"
+			if candidate.Corpus == "brain" {
+				source = "brain"
+			}
+			spaces[i], err = wikiSpaceForScope(exec.TenantID, t.corpus, scope, source)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
 	budget := config.Get().Wiki.FetchMaxBytes
 	if budget <= 0 {
 		budget = 12000
 	}
 	evidence := make([]types.Evidence, 0, len(candidates))
 	fetchedIDs := make([]string, 0, len(candidates))
-	for _, candidate := range candidates {
+	for i, candidate := range candidates {
+		space := spaces[i]
 		if budget <= 0 {
 			break
 		}
@@ -683,10 +702,6 @@ func (t *wikiGraphTool) Execute(ctx context.Context, _ string, params map[string
 		return nil, err
 	}
 	scope := WikiScope{TaskID: exec.TaskID, TenantID: exec.TenantID, BrainProjectID: exec.BrainProjectID, BrainSnapshotID: exec.BrainSnapshotID, BrainWatermark: exec.BrainWatermark}
-	space, err := wikiSpaceForScope(exec.TenantID, t.corpus, scope)
-	if err != nil {
-		return nil, err
-	}
 	uri := strings.TrimSpace(stringParameter(params, "uri"))
 	corpus := strings.ToLower(strings.TrimSpace(stringParameter(params, "corpus")))
 	if corpus == "" {
@@ -700,6 +715,10 @@ func (t *wikiGraphTool) Execute(ctx context.Context, _ string, params map[string
 	}
 	if corpus != "wiki" && (t.corpus == nil || exec.BrainProjectID == "" || exec.BrainSnapshotID == "") {
 		return nil, errors.New("brain corpus requires pinned project and snapshot")
+	}
+	space, err := wikiSpaceForScope(exec.TenantID, t.corpus, scope, corpus)
+	if err != nil {
+		return nil, err
 	}
 	if err := refreshBrainWatermark(ctx, &exec, t.corpus); err != nil {
 		return nil, err
@@ -924,29 +943,58 @@ func (t *wikiGraphFetchTool) Execute(ctx context.Context, _ string, params map[s
 		return nil, err
 	}
 	scope := WikiScope{TaskID: exec.TaskID, TenantID: exec.TenantID, BrainProjectID: exec.BrainProjectID, BrainSnapshotID: exec.BrainSnapshotID, BrainWatermark: exec.BrainWatermark}
-	space, err := wikiSpaceForScope(exec.TenantID, t.corpus, scope)
-	if err != nil {
-		return nil, err
+	space := ""
+	strict := config.Get().API.Auth.RequireTenantWikiSpace
+	if !strict {
+		space, err = wikiSpaceForScope(exec.TenantID, t.corpus, scope, "wiki")
+		if err != nil {
+			return nil, err
+		}
 	}
 	if err := refreshBrainWatermark(ctx, &exec, t.corpus); err != nil {
 		return nil, err
 	}
 	uris := stringSliceParameter(params, "uris")
+	spaces := make([]string, len(uris))
+	brainSources := make([]bool, len(uris))
+	if strict {
+		brainSpace, _ := authorizedBrainSpace(t.corpus, scope)
+		for i, uri := range uris {
+			source := "wiki"
+			if brainSpace != "" && strings.HasPrefix(strings.TrimSpace(uri), "wiki://"+strings.Trim(brainSpace, "/")+"/") {
+				source = "brain"
+				brainSources[i] = true
+			}
+			spaces[i], err = wikiSpaceForScope(exec.TenantID, t.corpus, scope, source)
+			if err != nil {
+				return nil, err
+			}
+			if spaces[i] != "" && !strings.HasPrefix(strings.TrimSpace(uri), "wiki://"+strings.Trim(spaces[i], "/")+"/") {
+				return nil, errors.New("wiki_graph_fetch URI does not belong to the current tenant space")
+			}
+		}
+	}
 	evidence := make([]types.Evidence, 0, len(uris))
 	budget := config.Get().Wiki.FetchMaxBytes
 	if budget <= 0 {
 		budget = 12000
 	}
-	for _, uri := range uris {
+	for i, uri := range uris {
+		if strict {
+			space = spaces[i]
+		}
 		if budget <= 0 {
 			break
 		}
 		uri = strings.TrimSpace(uri)
-		brainSpace := ""
-		if resolver, ok := t.corpus.(corpusSpaceResolver); ok {
-			brainSpace = resolver.BrainSpace(scope)
+		isBrain := brainSources[i]
+		if !strict {
+			brainSpace := ""
+			if resolver, ok := t.corpus.(corpusSpaceResolver); ok {
+				brainSpace = resolver.BrainSpace(scope)
+			}
+			isBrain = brainSpace != "" && strings.HasPrefix(uri, "wiki://"+strings.Trim(brainSpace, "/")+"/")
 		}
-		isBrain := brainSpace != "" && strings.HasPrefix(uri, "wiki://"+strings.Trim(brainSpace, "/")+"/")
 		if !isBrain && space != "" && !strings.HasPrefix(uri, "wiki://"+strings.Trim(space, "/")+"/") {
 			return nil, errors.New("wiki_graph_fetch URI does not belong to the current tenant space")
 		}
@@ -1019,6 +1067,9 @@ func wikiSpaceForTenant(tenantID string) (string, error) {
 			return strings.TrimSpace(tenant.WikiSpace), nil
 		}
 	}
+	if cfg.API.Auth.RequireTenantWikiSpace && tenantID != "" && tenantID != "default" {
+		return "", fmt.Errorf("tenant %q requires an explicit api.tenants.%s.wiki_space when api.auth.require_tenant_wiki_space is true", tenantID, tenantID)
+	}
 	if space := strings.TrimSpace(cfg.Wiki.DefaultSpace); space != "" {
 		return space, nil
 	}
@@ -1028,7 +1079,23 @@ func wikiSpaceForTenant(tenantID string) (string, error) {
 	return "", fmt.Errorf("tenant %q has no api.tenants.%s.wiki_space and wiki.default_space is empty", tenantID, tenantID)
 }
 
-func wikiSpaceForScope(tenantID string, corpus any, scope WikiScope) (string, error) {
+func wikiSpaceForScope(tenantID string, corpus any, scope WikiScope, source string) (string, error) {
+	if config.Get().API.Auth.RequireTenantWikiSpace {
+		if source == "brain" {
+			return authorizedBrainSpace(corpus, scope)
+		}
+		space, err := wikiSpaceForTenant(tenantID)
+		if err != nil {
+			return "", err
+		}
+		if source == "all" {
+			if _, err := authorizedBrainSpace(corpus, scope); err != nil {
+				return "", err
+			}
+		}
+		return space, nil
+	}
+	// Keep legacy resolution and error ordering when strict mode is disabled.
 	space, err := wikiSpaceForTenant(tenantID)
 	if err == nil {
 		return space, nil
@@ -1039,6 +1106,19 @@ func wikiSpaceForScope(tenantID string, corpus any, scope WikiScope) (string, er
 		}
 	}
 	return "", err
+}
+
+// authorizedBrainSpace resolves the existing tenant/project allowlist; reads still enforce
+// the provider's pinned release and watermark checks.
+func authorizedBrainSpace(corpus any, scope WikiScope) (string, error) {
+	if scope.BrainProjectID != "" && scope.BrainSnapshotID != "" {
+		if resolver, ok := corpus.(corpusSpaceResolver); ok {
+			if space := strings.TrimSpace(resolver.BrainSpace(scope)); space != "" {
+				return space, nil
+			}
+		}
+	}
+	return "", errors.New("brain corpus requires an authorized project and pinned snapshot")
 }
 
 func truncateWikiBytes(value string, limit int) (string, bool) {

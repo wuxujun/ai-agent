@@ -292,8 +292,8 @@ type APITenantConfig struct {
 	AnswerPipelineEnforcement    string   `mapstructure:"answer_pipeline_enforcement"`
 	AnswerPipelineRequiredStages []string `mapstructure:"answer_pipeline_required_stages"`
 	// WikiSpace selects the LLM Wiki space visible to this tenant. An empty
-	// value falls back to wiki.default_space when that operator-wide sharing is
-	// intentional.
+	// value falls back to wiki.default_space when operator-wide sharing is
+	// intentional and api.auth.require_tenant_wiki_space is disabled.
 	WikiSpace string `mapstructure:"wiki_space"`
 	// BrainProjects is the explicit project allowlist for this tenant. Brain
 	// project identity is never inferred from the workspace.
@@ -334,6 +334,9 @@ type APIAuthConfig struct {
 	// RequireTenantWorkspaceRoot rejects non-admin task creation unless the
 	// authenticated tenant has an explicit workspace_root boundary.
 	RequireTenantWorkspaceRoot bool `mapstructure:"require_tenant_workspace_root"`
+	// RequireTenantWikiSpace disables shared Wiki fallback for named tenants.
+	// Empty/default tenant IDs retain legacy single-tenant behavior.
+	RequireTenantWikiSpace bool `mapstructure:"require_tenant_wiki_space"`
 }
 
 type APIBearerConfig struct {
@@ -633,6 +636,7 @@ func setupViper() {
 	viper.SetDefault("api.trusted_proxies", []string{})
 	viper.SetDefault("api.auth.mode", "api_key")
 	viper.SetDefault("api.auth.require_tenant_workspace_root", false)
+	viper.SetDefault("api.auth.require_tenant_wiki_space", false)
 	viper.SetDefault("api.auth.bearer.validation_mode", "jwks")
 	viper.SetDefault("api.auth.jwt.tenant_claim", "code")
 	viper.SetDefault("api.auth.jwt.allowed_algorithms", []string{"RS256"})
@@ -782,6 +786,7 @@ func setupViper() {
 	_ = viper.BindEnv("api.api_key", "AI_AGENT_API_KEY")
 	_ = viper.BindEnv("api.auth.mode", "AI_AGENT_API_AUTH_MODE")
 	_ = viper.BindEnv("api.auth.require_tenant_workspace_root", "AI_AGENT_API_REQUIRE_TENANT_WORKSPACE_ROOT")
+	_ = viper.BindEnv("api.auth.require_tenant_wiki_space", "AI_AGENT_API_REQUIRE_TENANT_WIKI_SPACE")
 	_ = viper.BindEnv("approval.ttl_seconds", "AI_AGENT_APPROVAL_TTL_SECONDS")
 	_ = viper.BindEnv("approval.retention_days", "AI_AGENT_APPROVAL_RETENTION_DAYS")
 	_ = viper.BindEnv("multiagent.team", "AI_AGENT_MULTIAGENT_TEAM")

@@ -258,3 +258,11 @@ Content-Type: application/json
 # Offline persistent drill (existing private parent; never an online database path):
 # go run ./cmd/task-restore import --file ./task-joint-export.json --tenant tenant-a --parent /private/path/restore-sandboxes
 # go run ./cmd/task-restore verify --directory /private/path/restore-sandboxes/task-restore-XXXXXX --task atomic-create-example --tenant tenant-a
+
+### Read an authorized ordinary Wiki page
+# With api.auth.require_tenant_wiki_space=true, named tenants need an explicit
+# api.tenants.<id>.wiki_space. Missing mappings return the existing 403 body:
+# {"error":"wiki space is not available to the current tenant"}
+# default/empty tenant IDs retain legacy behavior; Brain pages use their allowlist.
+GET {{baseUrl}}/api/wiki/pages/project-a/concepts/example
+X-API-Key: {{apiKey}}

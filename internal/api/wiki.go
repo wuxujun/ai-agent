@@ -121,6 +121,9 @@ func wikiSpaceForPrincipal(cfg *config.Config, principal Principal) (string, boo
 			return space, true
 		}
 	}
+	if cfg.API.Auth.RequireTenantWikiSpace && tenantID != "" && tenantID != "default" {
+		return "", false
+	}
 	if space := strings.TrimSpace(cfg.Wiki.DefaultSpace); space != "" {
 		return space, true
 	}

@@ -22,6 +22,9 @@ api:
     # 相互隔离的 workspace_root。
     # 环境变量覆盖：AI_AGENT_API_REQUIRE_TENANT_WORKSPACE_ROOT
     require_tenant_workspace_root: false
+    # 命名租户必须显式配置 wiki_space；空租户/default 保留原有兼容行为。
+    # 支持热重载。环境变量覆盖：AI_AGENT_API_REQUIRE_TENANT_WIKI_SPACE
+    require_tenant_wiki_space: false
     bearer:
       # hybrid 模式使用的 Bearer 策略：jwks 或 introspection。
       validation_mode: "jwks"

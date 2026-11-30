@@ -364,6 +364,12 @@ candidates. For multi-tenant deployments, configure
 `api.tenants.<tenant>.wiki_space`; use `wiki.default_space` only for a shared or
 single-tenant Wiki. The error `has no api.tenants.<id>.wiki_space and
 wiki.default_space is empty` means neither space setting is present.
+Set `api.auth.require_tenant_wiki_space: true` (environment:
+`AI_AGENT_API_REQUIRE_TENANT_WIKI_SPACE`) to reject ordinary Wiki access for
+named tenants without an explicit `wiki_space`, including page API reads.
+The reloadable switch defaults to `false`; empty/default tenant IDs retain
+legacy behavior. Authorized Brain-only access remains available; `corpus=all`
+requires both ordinary Wiki and Brain authorization.
 
 Wiki candidate IDs are scoped to tenant and task. Their cache is actively
 released when a task becomes terminal; the maximum-task and TTL settings bound

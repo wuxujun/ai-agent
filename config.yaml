@@ -27,6 +27,9 @@ api:
     # must then be listed below with an isolated workspace_root.
     # Env override: AI_AGENT_API_REQUIRE_TENANT_WORKSPACE_ROOT
     require_tenant_workspace_root: false
+    # Require explicit wiki_space for named tenants; default/empty IDs stay compatible.
+    # Reloadable. Env override: AI_AGENT_API_REQUIRE_TENANT_WIKI_SPACE
+    require_tenant_wiki_space: false
     bearer:
       # Bearer strategy used by hybrid mode: jwks or introspection.
       validation_mode: "jwks"
