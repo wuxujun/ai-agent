@@ -123,6 +123,7 @@ func run() error {
 	if err := validateStartupTeamRouting(cfg); err != nil {
 		return err
 	}
+	warnIncompleteProductionHardening(context.Background(), cfg)
 
 	shutdown := telemetry.NoopShutdown
 	if cfg.Telemetry.Enabled {

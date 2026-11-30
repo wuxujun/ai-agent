@@ -1738,6 +1738,12 @@ func (c *Config) validateIntrospectionAuth() error {
 	if introspection.SubjectClaim != strings.TrimSpace(introspection.SubjectClaim) {
 		return fmt.Errorf("api.auth.introspection.subject_claim must not contain surrounding whitespace")
 	}
+	if strings.TrimSpace(introspection.Issuer) == "" && strings.TrimSpace(introspection.Audience) == "" {
+		logger.Component("config").Warn(
+			"api.auth.introspection.issuer and audience are both empty; tokens from any issuer and audience will be accepted",
+			"auth_mode", c.API.Auth.Mode,
+		)
+	}
 	return nil
 }
 

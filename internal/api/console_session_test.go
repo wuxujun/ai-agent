@@ -136,8 +136,14 @@ func TestConsoleAssets_SecurityHeadersAndKnownFiles(t *testing.T) {
 		if response.Code != http.StatusOK || response.Header().Get("Content-Type") != fixture.contentType {
 			t.Fatalf("%s: status=%d content-type=%q", fixture.path, response.Code, response.Header().Get("Content-Type"))
 		}
-		if fixture.path == "/console" && !strings.Contains(response.Header().Get("Content-Security-Policy"), "script-src 'self'") {
-			t.Fatal("console index lacks script CSP")
+		if fixture.path == "/console" {
+			csp := response.Header().Get("Content-Security-Policy")
+			if !strings.Contains(csp, "script-src 'self'") || !strings.Contains(csp, "frame-ancestors 'none'") {
+				t.Fatalf("console index lacks expected CSP: %q", csp)
+			}
+			if got := response.Header().Get("X-Frame-Options"); got != "DENY" {
+				t.Fatalf("console index X-Frame-Options = %q, want DENY", got)
+			}
 		}
 	}
 	response := httptest.NewRecorder()

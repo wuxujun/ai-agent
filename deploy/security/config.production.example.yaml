@@ -60,3 +60,13 @@ answer_pipeline:
 tool:
   timeout_seconds: 120
   environment_allowlist: []
+  # Enable container sandbox isolation in production together with:
+  #   - api.auth.<jwt|introspection>.require_known_tenant
+  #   - api.auth.require_tenant_workspace_root
+  #   - api.auth.require_tenant_wiki_space
+  #   - tool.sandbox.require_isolation (requires tool.sandbox.mode: docker and an immutable sha256 image)
+  # All four hardening switches must be enabled together for complete isolation.
+telemetry:
+  # Setting telemetry.environment to "production" enables startup checks that
+  # warn if any of the four production hardening switches above are disabled.
+  environment: production
