@@ -103,7 +103,8 @@ func (c *Coordinator) planWithSkills(ctx context.Context, task *types.Task) (*Re
 	if err != nil {
 		return nil, err
 	}
-	plan, err := c.Planner.Plan(ctx, task.Goal, task.Workspace, task.Memories)
+	memories := c.inspectPlanningMemories(ctx, task)
+	plan, err := c.Planner.Plan(ctx, task.Goal, task.Workspace, memories)
 	if err != nil {
 		return nil, err
 	}
@@ -117,7 +118,8 @@ func (c *Coordinator) replanWithSkills(ctx context.Context, task *types.Task) (*
 	if err != nil {
 		return nil, err
 	}
-	plan, err := c.Planner.Replan(ctx, task.Goal, task.Workspace, task.Trace, task.Memories)
+	memories := c.inspectPlanningMemories(ctx, task)
+	plan, err := c.Planner.Replan(ctx, task.Goal, task.Workspace, task.Trace, memories)
 	if err != nil {
 		return nil, err
 	}

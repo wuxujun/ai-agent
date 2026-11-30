@@ -52,6 +52,12 @@ func normalizeForRules(s string) string {
 	return strings.Join(strings.Fields(b.String()), " ")
 }
 
+// DeterministicFindings scans the full, untruncated source text without an LLM.
+// Callers can use it even when a detector is unavailable or fails.
+func DeterministicFindings(sources []Source) []Finding {
+	return deterministicFindings(sources)
+}
+
 // deterministicFindings scans the full, untruncated source text.
 func deterministicFindings(sources []Source) []Finding {
 	var result []Finding
