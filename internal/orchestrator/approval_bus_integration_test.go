@@ -61,7 +61,7 @@ func assertApprovalBusDelivery(t *testing.T, ctx context.Context, sender *Approv
 			}
 			return
 		case <-publishUntilDone.C:
-			if err := sender.PublishApproval(ctx, approvalID, taskID, types.ApprovalResult{Approved: approved, Message: wantMessage}); err != nil {
+			if err := sender.PublishApproval(ctx, "default", approvalID, taskID, types.ApprovalResult{Approved: approved, Message: wantMessage}); err != nil {
 				t.Fatal(err)
 			}
 		case <-ctx.Done():

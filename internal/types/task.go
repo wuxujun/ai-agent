@@ -104,6 +104,7 @@ type ApprovalRequest struct {
 	// for the same task (POST /api/tasks/:id/approve {"approval_id": "..."}).
 	ID               string         `json:"id"`
 	TaskID           string         `json:"task_id"`
+	TenantID         string         `json:"tenant_id,omitempty"`
 	Action           string         `json:"action"`
 	RiskLevel        RiskLevel      `json:"risk_level"`
 	Workspace        string         `json:"workspace"`

@@ -137,7 +137,7 @@ func (h *Handler) resolveTaskApproval(c *gin.Context, approved bool) {
 			}
 			// ── P0: Not found locally — broadcast via Redis so executing instance picks it up ──
 			if h.approvalBus != nil {
-				if pubErr := h.approvalBus.PublishApproval(c.Request.Context(), body.ApprovalID, taskID, result); pubErr != nil {
+				if pubErr := h.approvalBus.PublishApproval(c.Request.Context(), h.approvalTenantID(c, taskID), body.ApprovalID, taskID, result); pubErr != nil {
 					log.Warn("approval bus publish failed", "task_id", taskID, "error", pubErr)
 				}
 				c.JSON(http.StatusAccepted, gin.H{"message": "approval signal forwarded to cluster", "approval_id": body.ApprovalID})
@@ -186,7 +186,7 @@ func (h *Handler) resolveTaskApproval(c *gin.Context, approved bool) {
 			if persisted {
 				h.startDurableApprovalRecovery(taskID, approvalID)
 				if h.approvalBus != nil {
-					if pubErr := h.approvalBus.PublishApproval(c.Request.Context(), approvalID, taskID, result); pubErr != nil {
+					if pubErr := h.approvalBus.PublishApproval(c.Request.Context(), h.approvalTenantID(c, taskID), approvalID, taskID, result); pubErr != nil {
 						log.Warn("approval bus publish failed", "task_id", taskID, "error", pubErr)
 					}
 				}
@@ -196,7 +196,7 @@ func (h *Handler) resolveTaskApproval(c *gin.Context, approved bool) {
 		}
 		// ── P0: Not found locally — broadcast via Redis ──
 		if h.approvalBus != nil {
-			if pubErr := h.approvalBus.PublishApproval(c.Request.Context(), "", taskID, result); pubErr != nil {
+			if pubErr := h.approvalBus.PublishApproval(c.Request.Context(), h.approvalTenantID(c, taskID), "", taskID, result); pubErr != nil {
 				log.Warn("approval bus publish failed", "task_id", taskID, "error", pubErr)
 			}
 			c.JSON(http.StatusAccepted, gin.H{"message": "approval signal forwarded to cluster", "task_id": taskID})
@@ -246,6 +246,25 @@ func (h *Handler) resolveTaskApproval(c *gin.Context, approved bool) {
 		})
 		return
 	}
+}
+
+func (h *Handler) approvalTenantID(c *gin.Context, taskID string) string {
+	if h.store != nil {
+		var task *types.Task
+		var err error
+		if reader, ok := h.store.(store.TaskSummaryStore); ok {
+			task, err = reader.GetTaskWithoutTrace(c.Request.Context(), taskID)
+		} else {
+			task, err = h.store.GetTask(c.Request.Context(), taskID)
+		}
+		if err == nil && task != nil && task.TenantID != "" {
+			return task.TenantID
+		}
+	}
+	if tenantID := principalFromGin(c).TenantID; tenantID != "" {
+		return tenantID
+	}
+	return "default"
 }
 
 func (h *Handler) observeDurableApproval(ctx context.Context, event string) {

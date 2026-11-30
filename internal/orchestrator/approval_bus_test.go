@@ -13,7 +13,7 @@ func TestApprovalBusRejectsMismatchedTask(t *testing.T) {
 	id, ch := RegisterApproval("owned-task", &types.ApprovalRequest{TaskID: "owned-task", Action: "write_file"})
 	t.Cleanup(func() { RemoveApproval(id) })
 	for _, taskID := range []string{"another-task", ""} {
-		payload, err := json.Marshal(busMessage{Type: "approve", TaskID: taskID, ApprovalID: id, Result: &types.ApprovalResult{Approved: true}})
+		payload, err := json.Marshal(busMessage{Type: "approve", TenantID: "default", TaskID: taskID, ApprovalID: id, Result: &types.ApprovalResult{Approved: true}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -24,7 +24,7 @@ func TestApprovalBusRejectsMismatchedTask(t *testing.T) {
 		default:
 		}
 	}
-	payload, _ := json.Marshal(busMessage{Type: "approve", TaskID: "owned-task", ApprovalID: id, Result: &types.ApprovalResult{Approved: false, ActorID: "verified-reviewer"}})
+	payload, _ := json.Marshal(busMessage{Type: "approve", TenantID: "default", TaskID: "owned-task", ApprovalID: id, Result: &types.ApprovalResult{Approved: false, ActorID: "verified-reviewer"}})
 	(&ApprovalBus{}).dispatchApproval(&redis.Message{Channel: approvalChannel, Payload: string(payload)})
 	select {
 	case result := <-ch:

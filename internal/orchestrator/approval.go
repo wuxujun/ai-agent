@@ -1,11 +1,19 @@
 package orchestrator
 
 import (
+	"strings"
 	"sync"
 
 	"github.com/google/uuid"
 	"github.com/wuxujun/ai-agent/internal/types"
 )
+
+func normalizeTenantID(tenantID string) string {
+	if strings.TrimSpace(tenantID) == "" {
+		return "default"
+	}
+	return tenantID
+}
 
 // approvalEntry holds a single pending approval and the channel that the
 // suspended goroutine is waiting on. The map is keyed by ApprovalID so
@@ -13,10 +21,11 @@ import (
 // the previous map keyed everything by task ID, which silently leaked the
 // older goroutine's channel when a same-task approval landed a second time.
 type approvalEntry struct {
-	id      string
-	taskID  string
-	ch      chan types.ApprovalResult
-	request *types.ApprovalRequest
+	id       string
+	taskID   string
+	tenantID string
+	ch       chan types.ApprovalResult
+	request  *types.ApprovalRequest
 }
 
 // ApprovalStore is a thread-safe, purely in-memory registry of pending approvals.
@@ -69,14 +78,17 @@ func (s *ApprovalStore) Register(taskID string, request *types.ApprovalRequest) 
 
 	id := newApprovalID()
 	ch := make(chan types.ApprovalResult, 1)
-	entry := &approvalEntry{
-		id:      id,
-		taskID:  taskID,
-		ch:      ch,
-		request: request,
-	}
+	tenantID := "default"
 	if request != nil {
 		request.ID = id
+		tenantID = normalizeTenantID(request.TenantID)
+	}
+	entry := &approvalEntry{
+		id:       id,
+		taskID:   taskID,
+		tenantID: tenantID,
+		ch:       ch,
+		request:  request,
 	}
 	s.approvals[id] = entry
 	s.taskIndex[taskID] = append(s.taskIndex[taskID], id)
@@ -157,49 +169,76 @@ func (s *ApprovalStore) PendingCount(taskID string) int {
 // zero or more than one are pending — callers must then use ResolveByID, after
 // listing the pending ones, to disambiguate.
 func (s *ApprovalStore) Resolve(taskID string, result types.ApprovalResult) bool {
+	resolved, _ := s.resolveForTask(taskID, "", false, result)
+	return resolved
+}
+
+// ResolveForTenant resolves the unique pending approval for taskID only when
+// the registered approval belongs to tenantID.
+func (s *ApprovalStore) ResolveForTenant(taskID, tenantID string, result types.ApprovalResult) (bool, bool) {
+	return s.resolveForTask(taskID, tenantID, true, result)
+}
+
+func (s *ApprovalStore) resolveForTask(taskID, tenantID string, checkTenant bool, result types.ApprovalResult) (bool, bool) {
 	s.mu.Lock()
 	ids := s.taskIndex[taskID]
 	if len(ids) != 1 {
 		s.mu.Unlock()
-		return false
+		return false, false
 	}
 	id := ids[0]
 	entry, ok := s.approvals[id]
 	if !ok {
 		s.mu.Unlock()
-		return false
+		return false, false
+	}
+	if checkTenant && entry.tenantID != normalizeTenantID(tenantID) {
+		s.mu.Unlock()
+		return false, true
 	}
 	delete(s.approvals, id)
 	s.removeFromTaskIndex(taskID, id)
 	s.mu.Unlock()
 	entry.ch <- result
-	return true
+	return true, false
 }
 
 // ResolveByID resolves a specific approval by its ID. Required when more than
 // one approval is pending for the same task.
 func (s *ApprovalStore) ResolveByID(approvalID string, result types.ApprovalResult) bool {
-	return s.resolveByID("", approvalID, result, false)
+	resolved, _ := s.resolveByID("", "", approvalID, result, false, false)
+	return resolved
 }
 
 // ResolveByIDForTask checks the registered task and resolves under the same
 // lock, so an ID supplied for another task can never signal its channel.
 func (s *ApprovalStore) ResolveByIDForTask(taskID, approvalID string, result types.ApprovalResult) bool {
-	return s.resolveByID(taskID, approvalID, result, true)
+	resolved, _ := s.resolveByID(taskID, "", approvalID, result, true, false)
+	return resolved
 }
 
-func (s *ApprovalStore) resolveByID(taskID, approvalID string, result types.ApprovalResult, scoped bool) bool {
+// ResolveByIDForTaskAndTenant checks both taskID and tenantID under the same
+// lock before signalling the approval channel.
+func (s *ApprovalStore) ResolveByIDForTaskAndTenant(taskID, tenantID, approvalID string, result types.ApprovalResult) (bool, bool) {
+	return s.resolveByID(taskID, tenantID, approvalID, result, true, true)
+}
+
+func (s *ApprovalStore) resolveByID(taskID, tenantID, approvalID string, result types.ApprovalResult, scoped, checkTenant bool) (bool, bool) {
 	s.mu.Lock()
 	entry, ok := s.approvals[approvalID]
 	if !ok || (scoped && entry.taskID != taskID) {
 		s.mu.Unlock()
-		return false
+		return false, false
+	}
+	if checkTenant && entry.tenantID != normalizeTenantID(tenantID) {
+		s.mu.Unlock()
+		return false, true
 	}
 	delete(s.approvals, approvalID)
 	s.removeFromTaskIndex(entry.taskID, approvalID)
 	s.mu.Unlock()
 	entry.ch <- result
-	return true
+	return true, false
 }
 
 // reset wipes all pending entries and closes their channels. Intended for test
@@ -306,4 +345,15 @@ func ResolveApprovalByID(approvalID string, result types.ApprovalResult) bool {
 // ResolveApprovalByIDForTask is the task-scoped HTTP/cluster decision boundary.
 func ResolveApprovalByIDForTask(taskID, approvalID string, result types.ApprovalResult) bool {
 	return defaultApprovals.ResolveByIDForTask(taskID, approvalID, result)
+}
+
+// ResolveApprovalByIDForTaskAndTenant is the task- and tenant-scoped cluster decision boundary.
+func ResolveApprovalByIDForTaskAndTenant(taskID, tenantID, approvalID string, result types.ApprovalResult) (bool, bool) {
+	return defaultApprovals.ResolveByIDForTaskAndTenant(taskID, tenantID, approvalID, result)
+}
+
+// ResolveApprovalForTenant resolves the unique pending approval for taskID when
+// its tenant matches tenantID.
+func ResolveApprovalForTenant(taskID, tenantID string, result types.ApprovalResult) (bool, bool) {
+	return defaultApprovals.ResolveForTenant(taskID, tenantID, result)
 }

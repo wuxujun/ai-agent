@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -32,6 +33,9 @@ type ApprovalBus struct {
 type busMessage struct {
 	// Type is "approve" or "cancel".
 	Type string `json:"type"`
+
+	// TenantID scopes the approval signal to the owning tenant.
+	TenantID string `json:"tenant_id,omitempty"`
 
 	// ApprovalID identifies the specific pending approval (may be empty for
 	// cancel-by-task signals).
@@ -74,10 +78,11 @@ func (b *ApprovalBus) Close() {
 
 // PublishApproval broadcasts an approval result to all instances in the
 // cluster. Other instances will forward the message into their local channel
-// if they hold the matching approvalID.
-func (b *ApprovalBus) PublishApproval(ctx context.Context, approvalID, taskID string, result types.ApprovalResult) error {
+// if they hold the matching approvalID and tenantID.
+func (b *ApprovalBus) PublishApproval(ctx context.Context, tenantID, approvalID, taskID string, result types.ApprovalResult) error {
 	msg := busMessage{
 		Type:       "approve",
+		TenantID:   normalizeTenantID(tenantID),
 		ApprovalID: approvalID,
 		TaskID:     taskID,
 		Result:     &result,
@@ -134,10 +139,25 @@ func (b *ApprovalBus) dispatchApproval(msg *redis.Message) {
 	if bm.Type != "approve" || bm.Result == nil {
 		return
 	}
+	if strings.TrimSpace(bm.TenantID) == "" {
+		busLog.Warn("approval bus: ignoring message without tenant_id",
+			"approval_id", bm.ApprovalID,
+			"task_id", bm.TaskID,
+		)
+		return
+	}
 	// Try by specific approval ID first; fall back to task's unique pending if approval ID is empty.
-	var resolved bool
+	var resolved, tenantMismatch bool
 	if bm.ApprovalID != "" {
-		resolved = ResolveApprovalByIDForTask(bm.TaskID, bm.ApprovalID, *bm.Result)
+		resolved, tenantMismatch = ResolveApprovalByIDForTaskAndTenant(bm.TaskID, bm.TenantID, bm.ApprovalID, *bm.Result)
+		if tenantMismatch {
+			busLog.Warn("approval bus: tenant mismatch, ignoring approval signal",
+				"approval_id", bm.ApprovalID,
+				"task_id", bm.TaskID,
+				"tenant_id", bm.TenantID,
+			)
+			return
+		}
 		// If the specific ID didn't resolve, this is a stale/duplicate Pub/Sub
 		// delivery (the approval was already handled by another instance, or the
 		// message was re-delivered after a crash). We intentionally do NOT fall
@@ -150,10 +170,18 @@ func (b *ApprovalBus) dispatchApproval(msg *redis.Message) {
 			)
 		}
 	} else {
-		resolved = ResolveApproval(bm.TaskID, *bm.Result)
+		resolved, tenantMismatch = ResolveApprovalForTenant(bm.TaskID, bm.TenantID, *bm.Result)
+		if tenantMismatch {
+			busLog.Warn("approval bus: tenant mismatch, ignoring approval signal",
+				"task_id", bm.TaskID,
+				"tenant_id", bm.TenantID,
+			)
+			return
+		}
 	}
 	if resolved {
 		busLog.Info("approval bus: resolved approval from remote signal",
+			"tenant_id", bm.TenantID,
 			"approval_id", bm.ApprovalID,
 			"task_id", bm.TaskID,
 			"approved", bm.Result.Approved,

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -112,14 +113,29 @@ func (e *Engine) approvalStore() *ApprovalStore {
 
 var ErrApprovalExpired = errors.New("approval has expired")
 
-// ExpireDurableApproval atomically expires a stale pending approval according
-// to the hot-reloadable TTL. It is safe for concurrent maintenance workers.
+// ExpireDurableApproval atomically expires a stale pending or approved approval
+// according to the hot-reloadable TTL. It is safe for concurrent maintenance workers.
 func (e *Engine) ExpireDurableApproval(ctx context.Context, durableStore store.DurableApprovalStore, record *types.DurableApproval) (bool, error) {
 	ttlSeconds := config.Get().Approval.TTLSeconds
-	if ttlSeconds <= 0 || record == nil || record.Status != types.ApprovalPending || record.CreatedAt.IsZero() || time.Now().Before(record.CreatedAt.Add(time.Duration(ttlSeconds)*time.Second)) {
+	if ttlSeconds <= 0 || record == nil {
 		return false, nil
 	}
-	expired, err := durableStore.TransitionApproval(ctx, record.ID, record.TenantID, record.Version, types.ApprovalPending, types.ApprovalExpired, record.ResolutionPayload)
+	var referenceTime time.Time
+	switch record.Status {
+	case types.ApprovalPending:
+		referenceTime = record.CreatedAt
+	case types.ApprovalApproved:
+		referenceTime = record.ResolvedAt
+		if referenceTime.IsZero() {
+			referenceTime = record.CreatedAt
+		}
+	default:
+		return false, nil
+	}
+	if referenceTime.IsZero() || time.Now().Before(referenceTime.Add(time.Duration(ttlSeconds)*time.Second)) {
+		return false, nil
+	}
+	expired, err := durableStore.TransitionApproval(ctx, record.ID, record.TenantID, record.Version, record.Status, types.ApprovalExpired, record.ResolutionPayload)
 	if err == nil && expired && e.Metrics != nil {
 		e.Metrics.ObserveDurableApproval(ctx, "expired")
 	}
@@ -192,6 +208,15 @@ func (e *Engine) PersistApprovalResolution(ctx context.Context, taskID, approval
 	if !matched {
 		return &request, true, false, nil
 	}
+	engineLog.InfoContext(ctx, "approval decision persisted",
+		slog.String("tenant_id", tenantID),
+		slog.String("task_id", taskID),
+		slog.String("approval_id", approvalID),
+		slog.String("actor_id", result.ActorID),
+		slog.Bool("approved", result.Approved),
+		slog.Bool("parameter_modified", result.Parameters != nil),
+		slog.Time("timestamp", time.Now().UTC()),
+	)
 	if e.Metrics != nil {
 		event := "rejected"
 		if result.Approved {
@@ -349,6 +374,16 @@ func (e *Engine) RecoverApprovedApproval(ctx context.Context, task *types.Task, 
 	latest, err := durableStore.GetApproval(ctx, approval.ID, approval.TenantID)
 	if err != nil || latest.Status != types.ApprovalApproved {
 		return false, err
+	}
+	if expired, expireErr := e.ExpireDurableApproval(ctx, durableStore, latest); expireErr != nil {
+		return false, expireErr
+	} else if expired || latest.Status == types.ApprovalExpired {
+		engineLog.WarnContext(ctx, "approved recovery rejected: approval expired",
+			slog.String("tenant_id", latest.TenantID),
+			slog.String("task_id", latest.TaskID),
+			slog.String("approval_id", latest.ID),
+		)
+		return false, ErrApprovalExpired
 	}
 	plaintext, err := e.decryptApprovalPayload(ctx, latest, store.ApprovalPayloadAction, approvalcrypto.PurposeApprovalAction, latest.ActionPayload)
 	if err != nil {
@@ -518,11 +553,15 @@ func (e *Engine) RecoverRejectedApproval(ctx context.Context, task *types.Task, 
 	if message == "" {
 		message = "No reason provided"
 	}
+	evidenceLines := []string{message}
+	if result.ActorID != "" {
+		evidenceLines = append(evidenceLines, "actor_id: "+result.ActorID)
+	}
 	task.Trace = append(task.Trace, types.StepTrace{
 		Step: task.StepCount + 1, Goal: task.Goal, Action: latest.Request.Action,
 		Observation: fmt.Sprintf("Action rejected by user. Reason: %s", message),
 		Error:       fmt.Sprintf("Action %s rejected by user: %s", latest.Request.Action, message),
-		Evidence:    []types.Evidence{{Path: "user_feedback", Lines: []string{message}, Query: "disapproval"}},
+		Evidence:    []types.Evidence{{Path: "user_feedback", Lines: evidenceLines, Query: "disapproval"}},
 	})
 	task.StepCount++
 	task.Status = types.StatusPaused
@@ -629,12 +668,16 @@ func (e *Engine) SuspendForApproval(ctx context.Context, task *types.Task, actio
 	}
 	res = ReviewApprovalResult(approval, res)
 	if res.Parameters != nil {
+		lines := []string{
+			"original: " + strings.Join(res.OriginalParameterSummary, "; "),
+			"modified: " + strings.Join(res.ModifiedParameterSummary, "; "),
+		}
+		if res.ActorID != "" {
+			lines = append(lines, "actor_id: "+res.ActorID)
+		}
 		task.Trace = append(task.Trace, types.StepTrace{
 			Step: task.StepCount + 1, Action: "approval_parameter_review",
-			Evidence: []types.Evidence{{Path: "approval", Query: "parameter_change", Lines: []string{
-				"original: " + strings.Join(res.OriginalParameterSummary, "; "),
-				"modified: " + strings.Join(res.ModifiedParameterSummary, "; "),
-			}}},
+			Evidence: []types.Evidence{{Path: "approval", Query: "parameter_change", Lines: lines}},
 		})
 	}
 	consumeCtx, consumeCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
@@ -659,6 +702,10 @@ func (e *Engine) SuspendForApproval(ctx context.Context, task *types.Task, actio
 				role = contextRole
 			}
 		}
+		evidenceLines := []string{msg}
+		if res.ActorID != "" {
+			evidenceLines = append(evidenceLines, "actor_id: "+res.ActorID)
+		}
 		task.Trace = append(task.Trace, types.StepTrace{
 			Step:        task.StepCount + 1,
 			Goal:        task.Goal,
@@ -667,7 +714,7 @@ func (e *Engine) SuspendForApproval(ctx context.Context, task *types.Task, actio
 			Error:       fmt.Sprintf("Action %s rejected by user: %s", action, msg),
 			Evidence: []types.Evidence{{
 				Path:  "user_feedback",
-				Lines: []string{msg},
+				Lines: evidenceLines,
 				Query: "disapproval",
 			}},
 			AgentRole: role,

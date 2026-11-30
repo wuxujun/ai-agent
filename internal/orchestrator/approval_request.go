@@ -29,6 +29,7 @@ func (e *Engine) BuildApprovalRequest(task *types.Task, action string, params ma
 	}
 	req := &types.ApprovalRequest{
 		TaskID:           task.ID,
+		TenantID:         normalizeTenantID(task.TenantID),
 		Action:           action,
 		RiskLevel:        risk,
 		Workspace:        task.Workspace,
