@@ -21,6 +21,7 @@ import (
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
 )
 
 var tracer = otel.Tracer("ai-agent/multiagent")
@@ -170,9 +171,6 @@ func (c *Coordinator) Run(ctx context.Context, task *types.Task) (runErr error) 
 	}
 	runtimeDecision := resolveTaskRuntime(task, teamSnapshot, configuredRuntime)
 	runtimeMode := runtimeDecision.Runtime
-	if forced, _ := ctx.Value(forceLegacyRuntimeContextKey{}).(bool); forced {
-		runtimeMode = RuntimeLegacy
-	}
 	span.SetAttributes(
 		attribute.String("multiagent.runtime.selected", string(runtimeMode)),
 		attribute.String("multiagent.runtime.selection_source", runtimeDecision.Source),
@@ -181,7 +179,6 @@ func (c *Coordinator) Run(ctx context.Context, task *types.Task) (runErr error) 
 	)
 	runtimeStarted := time.Now()
 	runtimeTraceStart := len(task.Trace)
-	runtimeTraceEnd := -1
 	defer func() {
 		if c.Metrics == nil {
 			return
@@ -199,10 +196,6 @@ func (c *Coordinator) Run(ctx context.Context, task *types.Task) (runErr error) 
 		c.Metrics.ObserveMultiAgentRuntimeEvent(string(runtimeMode), "observed")
 		traceEnd := len(task.Trace)
 		approvalRequired := task.Status == types.StatusAwaitingApproval
-		if runtimeTraceEnd >= runtimeTraceStart && runtimeTraceEnd <= traceEnd {
-			traceEnd = runtimeTraceEnd
-			approvalRequired = false
-		}
 		if approvalRequired {
 			c.Metrics.ObserveMultiAgentRuntimeEvent(string(runtimeMode), "approval_required")
 		}
@@ -237,6 +230,7 @@ func (c *Coordinator) Run(ctx context.Context, task *types.Task) (runErr error) 
 			span.SetStatus(codes.Error, "resume workflow graph is invalid")
 			return graphErr
 		}
+		runtimeMode = resumeRuntime
 		log.Info("Resuming multi-agent task from verifier draft checkpoint", "task_id", task.ID)
 		err := c.resumeVerifierCheckpoint(ctx, task, checkpoint)
 		if err == nil && runtimeMode == RuntimeDAG && (configuredWorkflow == WorkflowReviewed || configuredWorkflow == WorkflowAdaptive) {
@@ -331,8 +325,9 @@ func (c *Coordinator) Run(ctx context.Context, task *types.Task) (runErr error) 
 				c.Metrics.ObserveMultiAgentRuntimeFallback("dag_fallback:" + escalationErr.reason)
 			}
 			log.Warn("Adaptive DAG escalated during Research; continuing with Legacy runtime", "task_id", task.ID, "reason", escalationErr.reason)
-			runtimeTraceEnd = len(task.Trace)
-			return c.Run(withForceLegacyRuntime(ctx), task)
+			runtimeMode = RuntimeLegacy
+			span.SetAttributes(attribute.String("multiagent.runtime.effective", string(runtimeMode)))
+			return c.runLegacyWorkflow(ctx, task, teamCfg, configuredWorkflow)
 		}
 		if dagErr != nil {
 			span.RecordError(dagErr)
@@ -356,6 +351,17 @@ func (c *Coordinator) Run(ctx context.Context, task *types.Task) (runErr error) 
 	} else {
 		span.SetAttributes(attribute.String("multiagent.runtime.effective", string(RuntimeLegacy)))
 	}
+
+	runtimeMode = RuntimeLegacy
+	return c.runLegacyWorkflow(ctx, task, teamCfg, configuredWorkflow)
+}
+
+// runLegacyWorkflow shares the Run invocation's admission, team snapshot, prompt
+// bindings and span, including when an adaptive DAG escalates during research.
+func (c *Coordinator) runLegacyWorkflow(ctx context.Context, task *types.Task, teamCfg TeamConfig, configuredWorkflow Workflow) error {
+	span := trace.SpanFromContext(ctx)
+	log := teamLogger(ctx)
+	ctx = llmcore.WithTaskRoutingHints(ctx, task)
 
 	// ── Phase 1: Plan ──────────────────────────────────────────────────────────
 	plan, err := c.runPlanPhase(ctx, task)

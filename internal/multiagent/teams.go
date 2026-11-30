@@ -247,11 +247,6 @@ type teamConfigSnapshot struct {
 }
 
 type teamConfigSnapshotContextKey struct{}
-type forceLegacyRuntimeContextKey struct{}
-
-func withForceLegacyRuntime(ctx context.Context) context.Context {
-	return context.WithValue(ctx, forceLegacyRuntimeContextKey{}, true)
-}
 
 func newTeamConfigSnapshot(activeTeam string, team TeamConfig) teamConfigSnapshot {
 	canonicalTeam := team
