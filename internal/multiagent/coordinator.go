@@ -405,7 +405,8 @@ func (c *Coordinator) Run(ctx context.Context, task *types.Task) (runErr error) 
 	allEvidence := recoverStepEvidence(task.Trace)
 	currentSteps := plan.Steps
 	depthIterations := 0
-	maxDepthIterations := 2
+	depthState := newAdaptiveDepthState(teamCfg.AdaptiveDepth, plan)
+	maxDepthIterations := depthState.maxIterations
 	executionComplete := true
 	executionReason := ""
 	finalSufficient := false
@@ -469,35 +470,11 @@ func (c *Coordinator) Run(ctx context.Context, task *types.Task) (runErr error) 
 			depthIterations++
 			log.Info("Draft confidence is LOW (evidence is insufficient). Triggering adaptive step depth expansion", "task_id", task.ID, "iteration", depthIterations, "max_iterations", maxDepthIterations)
 
-			// Record adaptive depth trace
-			task.Trace = append(task.Trace, types.StepTrace{
-				Step:        task.StepCount,
-				Goal:        task.Goal,
-				Action:      "plan",
-				Query:       "adaptive_depth",
-				Observation: "[coordinator] draft confidence was low; requesting additional steps for deeper investigation",
-				AgentRole:   RolePlanner,
-			})
-			task.StepCount++
-
-			// Re-plan additional steps based on traces history
-			replanCtx := llmcore.WithTaskRoutingHints(ctx, task)
-			replanStart := time.Now()
-			newPlan, replanErr := c.replanWithSkills(replanCtx, task)
-			if c.Metrics != nil {
-				outcome := "success"
-				if replanErr != nil {
-					outcome = "error"
-				}
-				c.Metrics.ObserveMultiAgentPhase("replanner", outcome, time.Since(replanStart))
-			}
-			if replanErr != nil || len(newPlan.Steps) == 0 {
-				log.Error("Adaptive replan failed or returned empty steps — stopping loop", "task_id", task.ID)
+			newPlan, replanCtx := c.requestAdaptiveDepthPlan(ctx, task, depthState)
+			if newPlan == nil {
 				break
 			}
-			enforceJITResearchPlan(task, newPlan)
-			enforceWorkspaceResearchPlan(task, newPlan)
-			ensureExplicitWorkspaceFileReads(task, newPlan)
+			var replanErr error
 			if configuredWorkflow == WorkflowAdaptive && workflow != WorkflowReviewed {
 				escalation := resolveAdaptiveWorkflow(teamCfg.Routing, task, newPlan)
 				if escalation.Effective == WorkflowReviewed {

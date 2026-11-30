@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"time"
 
 	llmcore "github.com/wuxujun/ai-agent/internal/llm"
 	"github.com/wuxujun/ai-agent/internal/types"
@@ -54,6 +53,17 @@ func (c *Coordinator) runReviewedWorkflowDAGFromPlan(ctx context.Context, task *
 			Results: map[string]WorkflowNodeResult{"plan": planResult},
 		}
 	}
+	depthPlan := initialPlan
+	if checkpoint != nil {
+		if result, ok := checkpoint.Results["critique"]; ok {
+			var payload researchDAGPlanPayload
+			if err := decodeWorkflowNodeResult(result, &payload); err != nil {
+				return err
+			}
+			plan := payload.restorePlan()
+			depthPlan = &plan
+		}
+	}
 	runtime := WorkflowRuntime{
 		MaxConcurrency: 1,
 		SaveCheckpoint: func(current WorkflowRuntimeCheckpoint) error {
@@ -100,6 +110,7 @@ func (c *Coordinator) runReviewedWorkflowDAGFromPlan(ctx context.Context, task *
 				return WorkflowNodeResult{}, decodeErr
 			}
 			plan := payload.restorePlan()
+			depthPlan = &plan
 			result := c.runResearchPhase(nodeCtx, task, plan.Steps, WorkflowReviewed, teamCfg.Routing)
 			if result.Err != nil {
 				task.Status = types.StatusFailed
@@ -113,7 +124,7 @@ func (c *Coordinator) runReviewedWorkflowDAGFromPlan(ctx context.Context, task *
 			if decodeErr := decodeWorkflowNodeResult(dependencies["execute"], &payload); decodeErr != nil {
 				return WorkflowNodeResult{}, decodeErr
 			}
-			result, verifyErr := c.runReviewedDAGVerification(nodeCtx, task, teamCfg.Routing, payload)
+			result, verifyErr := c.runReviewedDAGVerification(nodeCtx, task, teamCfg.Routing, payload, depthPlan)
 			if verifyErr != nil {
 				return WorkflowNodeResult{}, verifyErr
 			}
@@ -132,14 +143,15 @@ func (c *Coordinator) runReviewedWorkflowDAGFromPlan(ctx context.Context, task *
 	return nil
 }
 
-func (c *Coordinator) runReviewedDAGVerification(ctx context.Context, task *types.Task, routing WorkflowRoutingConfig, initial researchDAGEvidencePayload) (reviewedDAGSynthesisPayload, error) {
+func (c *Coordinator) runReviewedDAGVerification(ctx context.Context, task *types.Task, routing WorkflowRoutingConfig, initial researchDAGEvidencePayload, initialPlan *ResearchPlan) (reviewedDAGSynthesisPayload, error) {
 	allEvidence := append([]StepEvidence(nil), initial.Evidence...)
 	executionComplete := initial.ExecutionComplete
 	executionReason := initial.ExecutionReason
 	draftConfidence := "low"
 	supported := false
 	depthIterations := 0
-	const maxDepthIterations = 2
+	depthState := newAdaptiveDepthState(teamConfigFromContext(ctx).Team.AdaptiveDepth, initialPlan)
+	maxDepthIterations := depthState.maxIterations
 
 	for {
 		phaseCtx := llmcore.WithTaskRoutingHints(ctx, task)
@@ -172,30 +184,11 @@ func (c *Coordinator) runReviewedDAGVerification(ctx context.Context, task *type
 
 		depthIterations++
 		log.Info("DAG verifier requested adaptive execution depth", "task_id", task.ID, "iteration", depthIterations, "max_iterations", maxDepthIterations)
-		task.Trace = append(task.Trace, types.StepTrace{
-			Step: task.StepCount, Goal: task.Goal, Action: "plan", Query: "adaptive_depth",
-			Observation: "[coordinator] draft confidence was low; requesting additional steps for deeper investigation",
-			AgentRole:   RolePlanner,
-		})
-		task.StepCount++
-
-		replanCtx := llmcore.WithTaskRoutingHints(ctx, task)
-		replanStart := time.Now()
-		newPlan, replanErr := c.replanWithSkills(replanCtx, task)
-		if c.Metrics != nil {
-			outcome := "success"
-			if replanErr != nil {
-				outcome = "error"
-			}
-			c.Metrics.ObserveMultiAgentPhase("replanner", outcome, time.Since(replanStart))
-		}
-		if replanErr != nil || newPlan == nil || len(newPlan.Steps) == 0 {
-			log.Error("DAG reviewed replan failed or returned empty steps", "task_id", task.ID, "error", replanErr)
+		newPlan, replanCtx := c.requestAdaptiveDepthPlan(ctx, task, depthState)
+		if newPlan == nil {
 			break
 		}
-		enforceJITResearchPlan(task, newPlan)
-		enforceWorkspaceResearchPlan(task, newPlan)
-		ensureExplicitWorkspaceFileReads(task, newPlan)
+		var replanErr error
 		if c.Metrics != nil {
 			c.Metrics.ObserveTokens(newPlan.TokenUsage.PromptTokens, newPlan.TokenUsage.CompletionTokens, newPlan.TokenUsage.TotalTokens, "replanner")
 		}

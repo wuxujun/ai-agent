@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/wuxujun/ai-agent/internal/llm"
 	"github.com/wuxujun/ai-agent/internal/types"
@@ -58,6 +57,17 @@ func (c *Coordinator) runResearchWorkflowDAGFromPlan(ctx context.Context, task *
 			Results: map[string]WorkflowNodeResult{"plan": planResult},
 		}
 	}
+	depthPlan := initialPlan
+	if checkpoint != nil {
+		if result, ok := checkpoint.Results["plan"]; ok {
+			var payload researchDAGPlanPayload
+			if err := decodeWorkflowNodeResult(result, &payload); err != nil {
+				return err
+			}
+			plan := payload.restorePlan()
+			depthPlan = &plan
+		}
+	}
 	runtime := WorkflowRuntime{
 		MaxConcurrency: 1,
 		SaveCheckpoint: func(current WorkflowRuntimeCheckpoint) error {
@@ -88,6 +98,7 @@ func (c *Coordinator) runResearchWorkflowDAGFromPlan(ctx context.Context, task *
 				return WorkflowNodeResult{}, decodeErr
 			}
 			plan := payload.restorePlan()
+			depthPlan = &plan
 			result := c.runResearchPhase(nodeCtx, task, plan.Steps, configuredWorkflow, teamCfg.Routing)
 			if result.Err != nil {
 				task.Status = types.StatusFailed
@@ -104,7 +115,7 @@ func (c *Coordinator) runResearchWorkflowDAGFromPlan(ctx context.Context, task *
 			if decodeErr := decodeWorkflowNodeResult(dependencies["research"], &payload); decodeErr != nil {
 				return WorkflowNodeResult{}, decodeErr
 			}
-			result, writeErr := c.runResearchDAGSynthesis(nodeCtx, task, teamCfg.Routing, configuredWorkflow, payload)
+			result, writeErr := c.runResearchDAGSynthesis(nodeCtx, task, teamCfg.Routing, configuredWorkflow, payload, depthPlan)
 			if writeErr != nil {
 				return WorkflowNodeResult{}, writeErr
 			}
@@ -125,14 +136,15 @@ func (c *Coordinator) runResearchWorkflowDAGFromPlan(ctx context.Context, task *
 	return nil
 }
 
-func (c *Coordinator) runResearchDAGSynthesis(ctx context.Context, task *types.Task, routing WorkflowRoutingConfig, configuredWorkflow Workflow, initial researchDAGEvidencePayload) (researchDAGSynthesisPayload, error) {
+func (c *Coordinator) runResearchDAGSynthesis(ctx context.Context, task *types.Task, routing WorkflowRoutingConfig, configuredWorkflow Workflow, initial researchDAGEvidencePayload, initialPlan *ResearchPlan) (researchDAGSynthesisPayload, error) {
 	allEvidence := append([]StepEvidence(nil), initial.Evidence...)
 	executionComplete := initial.ExecutionComplete
 	executionReason := initial.ExecutionReason
 	finalSufficient := false
 	draftConfidence := "low"
 	depthIterations := 0
-	const maxDepthIterations = 2
+	depthState := newAdaptiveDepthState(teamConfigFromContext(ctx).Team.AdaptiveDepth, initialPlan)
+	maxDepthIterations := depthState.maxIterations
 
 	for {
 		phaseCtx := llm.WithTaskRoutingHints(ctx, task)
@@ -156,30 +168,10 @@ func (c *Coordinator) runResearchDAGSynthesis(ctx context.Context, task *types.T
 
 		depthIterations++
 		log.Info("DAG writer requested adaptive research depth", "task_id", task.ID, "iteration", depthIterations, "max_iterations", maxDepthIterations)
-		task.Trace = append(task.Trace, types.StepTrace{
-			Step: task.StepCount, Goal: task.Goal, Action: "plan", Query: "adaptive_depth",
-			Observation: "[coordinator] draft confidence was low; requesting additional steps for deeper investigation",
-			AgentRole:   RolePlanner,
-		})
-		task.StepCount++
-
-		replanCtx := llm.WithTaskRoutingHints(ctx, task)
-		replanStart := time.Now()
-		newPlan, replanErr := c.replanWithSkills(replanCtx, task)
-		if c.Metrics != nil {
-			outcome := "success"
-			if replanErr != nil {
-				outcome = "error"
-			}
-			c.Metrics.ObserveMultiAgentPhase("replanner", outcome, time.Since(replanStart))
-		}
-		if replanErr != nil || newPlan == nil || len(newPlan.Steps) == 0 {
-			log.Error("DAG adaptive replan failed or returned empty steps", "task_id", task.ID, "error", replanErr)
+		newPlan, replanCtx := c.requestAdaptiveDepthPlan(ctx, task, depthState)
+		if newPlan == nil {
 			break
 		}
-		enforceJITResearchPlan(task, newPlan)
-		enforceWorkspaceResearchPlan(task, newPlan)
-		ensureExplicitWorkspaceFileReads(task, newPlan)
 		if c.Metrics != nil {
 			c.Metrics.ObserveTokens(newPlan.TokenUsage.PromptTokens, newPlan.TokenUsage.CompletionTokens, newPlan.TokenUsage.TotalTokens, "replanner")
 		}

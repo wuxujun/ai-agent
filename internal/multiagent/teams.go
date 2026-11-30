@@ -193,6 +193,7 @@ type TeamConfig struct {
 	Workflow         Workflow              `yaml:"workflow" json:"workflow"`
 	Routing          WorkflowRoutingConfig `yaml:"routing" json:"routing"`
 	CriticPolicy     CriticPolicyConfig    `yaml:"critic_policy" json:"critic_policy"`
+	AdaptiveDepth    AdaptiveDepthPolicy   `yaml:"adaptive_depth" json:"adaptive_depth,omitzero"`
 	Planner          AgentConfig           `yaml:"planner" json:"planner"`
 	Critic           AgentConfig           `yaml:"critic" json:"critic"`
 	Executor         AgentConfig           `yaml:"executor" json:"executor"`
@@ -208,6 +209,12 @@ type WorkflowRoutingConfig struct {
 	ReviewedMinRemainingLLMCalls int      `yaml:"reviewed_min_remaining_llm_calls" json:"reviewed_min_remaining_llm_calls"`
 	ReviewedMinRemainingTokens   int      `yaml:"reviewed_min_remaining_tokens" json:"reviewed_min_remaining_tokens"`
 	AllowResearchHighRiskTools   bool     `yaml:"allow_research_high_risk_tools" json:"allow_research_high_risk_tools"`
+}
+
+// AdaptiveDepthPolicy bounds additional research after a low-confidence draft.
+// Keep nil intact: the zero policy must be omitted from team configuration digests.
+type AdaptiveDepthPolicy struct {
+	MaxIterations *int `yaml:"max_iterations" json:"max_iterations,omitempty"`
 }
 
 type CriticPolicyConfig struct {

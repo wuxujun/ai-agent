@@ -290,6 +290,10 @@ teams:
     # 通过环境变量 AI_AGENT_MULTIAGENT_RUNTIME=dag 可显式启用金丝雀模式。
     runtime: "legacy"
     workflow: "planner_critic_executor_verifier"
+    # 所有工作流的低置信度深挖：默认 2 次，钳制到 0..5；0 表示禁用。
+    # 显式配置任何值（包括 2）都会改变团队配置摘要。
+    # adaptive_depth:
+    #   max_iterations: 2
     critic_policy:
       max_replans: 2                                   # Critic 驳回后最大重规划次数
     planner:

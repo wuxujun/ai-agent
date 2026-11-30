@@ -313,6 +313,10 @@ teams:
     # Enable the canary explicitly with AI_AGENT_MULTIAGENT_RUNTIME=dag.
     runtime: "legacy"
     workflow: "planner_critic_executor_verifier"
+    # Adaptive depth after a low-confidence draft (all workflows): default 2, clamped to 0..5.
+    # Set 0 to disable. Any explicit value changes the team config digest.
+    # adaptive_depth:
+    #   max_iterations: 2
     critic_policy:
       max_replans: 2
     planner:
