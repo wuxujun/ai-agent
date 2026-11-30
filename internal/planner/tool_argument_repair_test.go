@@ -18,11 +18,13 @@ type argumentRepairCaller struct {
 	config     llmcore.Config
 	prompt     string
 	parameters map[string]any
+	schema     map[string]any
 }
 
-func (c *argumentRepairCaller) CallJSON(_ context.Context, cfg llmcore.Config, _, prompt string, _ map[string]any, dest any) (types.TokenUsage, error) {
+func (c *argumentRepairCaller) CallJSON(_ context.Context, cfg llmcore.Config, _, prompt string, schema map[string]any, dest any) (types.TokenUsage, error) {
 	c.config = cfg
 	c.prompt = prompt
+	c.schema = schema
 	payload, _ := json.Marshal(map[string]any{"parameters": c.parameters})
 	if err := json.Unmarshal(payload, dest); err != nil {
 		return types.TokenUsage{}, err

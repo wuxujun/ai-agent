@@ -116,6 +116,19 @@ func RegisterMCPTools(ctx context.Context, servers []config.MCPServerConfig, reg
 		}
 
 		for _, remote := range server.tools {
+			cleaned, err := sanitizeMCPSchema(remote.InputSchema)
+			if err != nil {
+				// Reject only this tool; healthy tools on the same server remain
+				// available. Required servers still fail startup through the same
+				// error aggregation used for discovery and registration failures.
+				failure := fmt.Sprintf("tool %q parameter schema rejected: %v", localMCPToolName(prefix, remote.Name), err)
+				if previous := summary.Failures[name]; previous != "" {
+					failure = previous + "; " + failure
+				}
+				summary.Failures[name] = failure
+				continue
+			}
+			remote.InputSchema = cleaned
 			registry.Register(&mcpRemoteTool{
 				localName:   localMCPToolName(prefix, remote.Name),
 				remoteName:  remote.Name,
@@ -127,6 +140,9 @@ func RegisterMCPTools(ctx context.Context, servers []config.MCPServerConfig, reg
 				client:      server.client,
 			})
 			summary.ToolsRegistered++
+		}
+		if failure := summary.Failures[name]; failure != "" && server.config.Required {
+			requiredFailures = append(requiredFailures, fmt.Sprintf("%s: %s", name, failure))
 		}
 		summary.ServersReady++
 	}
