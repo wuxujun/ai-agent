@@ -31,7 +31,36 @@ func enforceJITRetrieval(task *types.Task, decision *PlanDecision) bool {
 // NextJITRetrievalDecision returns a deterministic retrieval decision when a
 // factual lookup still needs evidence. Callers can use it before invoking an
 // LLM, avoiding a planning round-trip whose only valid outcome is retrieval.
+// When an active skill's allowed-tools conflicts with the deterministic action,
+// it yields (nil, false) so the LLM planner can adjust, switch skills, or stop.
 func NextJITRetrievalDecision(task *types.Task) (*PlanDecision, bool) {
+	decision, ok := nextJITRetrievalDecision(task)
+	if !ok {
+		return nil, false
+	}
+	return jitDecisionAllowedBySkill(task, decision)
+}
+
+func jitDecisionAllowedBySkill(task *types.Task, decision *PlanDecision) (*PlanDecision, bool) {
+	if decision == nil || len(decision.Actions) == 0 || !config.Get().Skill.EnforceAllowedTools {
+		return decision, true
+	}
+	s, active, err := ActiveSkill(task)
+	if !active {
+		return decision, true
+	}
+	for _, ac := range decision.Actions {
+		if ac.Action == "none" || ac.Action == "use_skill" {
+			continue
+		}
+		if err != nil || (s.AllowedTools != nil && !skillAllowsAction(s, ac.Action)) {
+			return nil, false
+		}
+	}
+	return decision, true
+}
+
+func nextJITRetrievalDecision(task *types.Task) (*PlanDecision, bool) {
 	if task == nil || !strings.EqualFold(strings.TrimSpace(config.Get().RAG.ContextMode), "jit") || !RequiresFactualEvidence(task) {
 		return nil, false
 	}

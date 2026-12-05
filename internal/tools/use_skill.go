@@ -52,12 +52,14 @@ func (t *UseSkillTool) RiskLevel() types.RiskLevel { return types.RiskLevelLow }
 
 func (t *UseSkillTool) Description() string {
 	return "Load a skill's full instructions by name before performing a specialized task. " +
-		"Choose a name from the listed available skills, then follow the returned instructions using the other tools. Set resource to a bundled relative filename to read it; omit or leave empty to load instructions."
+		"Choose a name from the listed available skills, then follow the returned instructions using the other tools. Set resource to a bundled relative filename to read it (optionally with offset and limit for chunked reads); omit or leave empty to load instructions."
 }
 
 func (t *UseSkillTool) Parameters() map[string]any {
 	return map[string]any{
 		"resource": map[string]any{"type": "string", "description": "Optional bundled resource filename relative to the skill directory; empty loads SKILL.md instructions."},
+		"offset":   map[string]any{"type": "integer", "description": "Optional 0-based character offset for chunked resource reads."},
+		"limit":    map[string]any{"type": "integer", "description": "Optional maximum characters to return for chunked resource reads (0 returns the full resource up to 64KB)."},
 		"name": map[string]any{
 			"type":        "string",
 			"description": "Skill name to load; must exactly match one of the available skills.",
@@ -79,7 +81,38 @@ func (t *UseSkillTool) Validate(params map[string]any) error {
 			return fmt.Errorf("use_skill resource must be a string")
 		}
 	}
+	if _, _, err := parseNonNegativeIntParam(params, "offset"); err != nil {
+		return err
+	}
+	if _, _, err := parseNonNegativeIntParam(params, "limit"); err != nil {
+		return err
+	}
 	return nil
+}
+
+func parseNonNegativeIntParam(params map[string]any, key string) (int, bool, error) {
+	raw, exists := params[key]
+	if !exists || raw == nil {
+		return 0, false, nil
+	}
+	var val int
+	switch v := raw.(type) {
+	case int:
+		val = v
+	case int64:
+		val = int(v)
+	case float64:
+		if float64(int(v)) != v {
+			return 0, false, fmt.Errorf("use_skill %s must be an integer", key)
+		}
+		val = int(v)
+	default:
+		return 0, false, fmt.Errorf("use_skill %s must be an integer", key)
+	}
+	if val < 0 {
+		return 0, false, fmt.Errorf("use_skill %s must be non-negative", key)
+	}
+	return val, true, nil
 }
 
 func (t *UseSkillTool) Execute(ctx context.Context, workspace string, params map[string]interface{}) (*ToolResult, error) {
@@ -128,10 +161,31 @@ func (t *UseSkillTool) Execute(ctx context.Context, workspace string, params map
 			recordSkillUseFailure(ctx, span, name, mode, err)
 			return nil, err
 		}
+		offset, _, _ := parseNonNegativeIntParam(params, "offset")
+		limit, _, _ := parseNonNegativeIntParam(params, "limit")
 		span.SetStatus(codes.Ok, "skill resource read")
-		return &ToolResult{Query: "use_skill_resource:" + name + "/" + resource, Observation: content}, nil
+		if offset == 0 && limit == 0 {
+			return &ToolResult{Query: "use_skill_resource:full:" + name + "/" + resource, Observation: content}, nil
+		}
+		runes := []rune(content)
+		total := len(runes)
+		start := offset
+		if start > total {
+			start = total
+		}
+		end := total
+		if limit > 0 && limit < end-start {
+			end = start + limit
+		}
+		hasMore := end < total
+		header := fmt.Sprintf("Resource %q (skill %q, chars %d-%d of %d, has_more=%t, next_offset=%d):\n",
+			resource, name, start, end, total, hasMore, end)
+		return &ToolResult{
+			Query:       fmt.Sprintf("use_skill_resource:chunk:%s/%s#%d-%d", name, resource, start, end),
+			Observation: header + string(runes[start:end]),
+		}, nil
 	}
-	body, resources, err := t.Skills.Body(name)
+	skill, body, resources, err := t.Skills.LoadSkill(name)
 	if err != nil {
 		err = fmt.Errorf("use_skill: %w", err)
 		recordSkillUseFailure(ctx, span, name, mode, err)

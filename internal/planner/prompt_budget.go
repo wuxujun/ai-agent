@@ -2,6 +2,7 @@ package planner
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/wuxujun/ai-agent/internal/config"
@@ -185,6 +186,9 @@ func summarizeTraceWithStats(traces []types.StepTrace) (string, int, int, bool) 
 	evidenceCount := 0
 	for _, tr := range traces[start:] {
 		observation, cut := truncatePromptRunes(tr.Observation, observationLimit)
+		if cut && tr.Action == "use_skill" && strings.HasPrefix(tr.Query, "use_skill_resource:") {
+			observation = formatTruncatedResourceObservation(tr.Query, tr.Observation, observationLimit)
+		}
 		truncated = truncated || cut
 		lines = append(lines, fmt.Sprintf("Step %d: action=%s, query=%s, observation=%s", tr.Step, tr.Action, tr.Query, observation))
 		for _, ev := range tr.Evidence {
@@ -241,6 +245,45 @@ func truncatePromptBytes(value string, limit int) (string, bool) {
 		return value[:cut], true
 	}
 	return value[:cut] + suffix, true
+}
+
+func formatTruncatedResourceObservation(query, observation string, limit int) string {
+	body, start, remaining := resourceObservationContent(query, observation)
+	characters := []rune(body)
+	if len(characters) <= limit && !remaining {
+		return body
+	}
+	shown := characters[:minInt(len(characters), limit)]
+	nextOffset := start + len(shown)
+	return string(shown) + fmt.Sprintf("\n[Shown resource chars %d-%d. Continue with use_skill and the same name and resource, offset=%d, limit=%d.]",
+		start, nextOffset, nextOffset, limit)
+}
+
+// Older traces used the same query prefix for both reads. Check their tool
+// header against the query before treating a filename suffix as a range.
+func resourceObservationContent(query, observation string) (body string, start int, remaining bool) {
+	ref := strings.TrimPrefix(query, "use_skill_resource:")
+	if strings.HasPrefix(ref, "full:") {
+		return observation, 0, false
+	}
+	ref = strings.TrimPrefix(ref, "chunk:")
+	hash := strings.LastIndexByte(ref, '#')
+	if hash < 0 {
+		return observation, 0, false
+	}
+	name, resource, hasPath := strings.Cut(ref[:hash], "/")
+	first, last, hasRange := strings.Cut(ref[hash+1:], "-")
+	offset, startErr := strconv.Atoi(first)
+	end, endErr := strconv.Atoi(last)
+	if !hasPath || !hasRange || startErr != nil || endErr != nil || offset < 0 || end < offset {
+		return observation, 0, false
+	}
+	header, content, hasHeader := strings.Cut(observation, "\n")
+	prefix := fmt.Sprintf("Resource %q (skill %q, chars %d-%d of ", resource, name, offset, end)
+	if !hasHeader || !strings.HasPrefix(header, prefix) {
+		return observation, 0, false
+	}
+	return content, offset, strings.Contains(header[len(prefix):], ", has_more=true,")
 }
 
 func truncatePromptRunes(value string, limit int) (string, bool) {

@@ -157,6 +157,14 @@ func toolRelevantToTask(task *types.Task, name string) bool {
 	if task == nil || !strings.EqualFold(strings.TrimSpace(config.Get().RAG.ContextMode), "jit") || !RequiresFactualEvidence(task) {
 		return true
 	}
+	if name == "use_skill" {
+		return true
+	}
+	if config.Get().Skill.EnforceAllowedTools {
+		if s, active, err := ActiveSkill(task); err == nil && active && s.AllowedTools != nil && skillAllowsAction(s, name) {
+			return true
+		}
+	}
 	switch name {
 	case "wiki_search", "wiki_fetch", "rag_search", "rag_fetch", "memory_search", "memory_get", "web_search", "http_fetch", "web_browser":
 		return true
@@ -193,16 +201,12 @@ func summarizeTrace(traces []types.StepTrace) string {
 
 // Skill instructions are kept outside the evidence trace budget.
 func activeSkillPrompt(task *types.Task) string {
-	s, active, err := ActiveSkill(task)
+	s, body, active, err := activeSkillWithBody(task)
 	if err != nil {
 		return "\nActive skill unavailable; reload a valid skill before continuing.\n"
 	}
 	if !active {
 		return ""
-	}
-	body, _, err := SkillRegistry.Body(s.Name)
-	if err != nil {
-		return "\nActive skill instructions unavailable; reload a valid skill before continuing.\n"
 	}
 	return fmt.Sprintf("\n\n=== SKILL INSTRUCTIONS (operator-installed) ===\nSkill: %s\nAllowed tools: %s\n%s\n=== END SKILL INSTRUCTIONS ===\n", s.Name, strings.Join(s.AllowedTools, ", "), body)
 }
