@@ -88,7 +88,7 @@ func NewPostgresStore(dsn string) (*PostgresStore, error) {
 }
 
 func (p *PostgresStore) init() error {
-	schema := `
+	schema := promptInitializationSchema + `
 CREATE TABLE IF NOT EXISTS sessions (
 	id VARCHAR(255) PRIMARY KEY,
 	tenant_id TEXT NOT NULL,

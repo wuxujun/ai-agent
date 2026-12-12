@@ -58,6 +58,8 @@ tbody tr:hover { background: #f8fbff; }
 .goal-cell { max-width: 420px; min-width: 230px; }
 .goal-cell strong { display: block; color: #17283a; line-height: 1.4; }
 .goal-cell .mono { display: block; color: #718298; font-size: 11px; margin-top: 5px; }
+.prompt-bindings { margin: 0; padding-left: 1.25em; }
+.prompt-version { min-width: 145px; }
 .badge { display: inline-flex; align-items: center; border-radius: 999px; padding: 4px 9px; font-size: 11px; font-weight: 750; white-space: nowrap; background: #e8eef6; color: #34516e; }
 .badge.running { background: #e5f2fe; color: #145eaa; }
 .badge.awaiting_approval { background: #fff2d7; color: #8a5b00; }

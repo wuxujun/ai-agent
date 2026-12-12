@@ -264,16 +264,18 @@ type Config struct {
 		EnforceAllowedTools bool   `mapstructure:"enforce_allowed_tools"`
 	} `mapstructure:"skill"`
 
-	Langfuse struct {
-		AllowPrivateNetwork     bool   `mapstructure:"allow_private_network"`
-		PublicKey               string `mapstructure:"public_key"`
-		SecretKey               string `mapstructure:"secret_key"`
-		Host                    string `mapstructure:"host"`
-		Enabled                 bool   `mapstructure:"enabled"`
-		BootstrapMissingPrompts bool   `mapstructure:"bootstrap_missing_prompts"`
-		BootstrapFailurePolicy  string `mapstructure:"bootstrap_failure_policy"`
-		BootstrapTimeoutSeconds int    `mapstructure:"bootstrap_timeout_seconds"`
-	} `mapstructure:"langfuse"`
+	Langfuse LangfuseConfig `mapstructure:"langfuse"`
+}
+
+type LangfuseConfig struct {
+	AllowPrivateNetwork     bool   `mapstructure:"allow_private_network"`
+	PublicKey               string `mapstructure:"public_key"`
+	SecretKey               string `mapstructure:"secret_key"`
+	Host                    string `mapstructure:"host"`
+	Enabled                 bool   `mapstructure:"enabled"`
+	BootstrapMissingPrompts bool   `mapstructure:"bootstrap_missing_prompts"`
+	BootstrapFailurePolicy  string `mapstructure:"bootstrap_failure_policy"`
+	BootstrapTimeoutSeconds int    `mapstructure:"bootstrap_timeout_seconds"`
 }
 
 type APITenantConfig struct {

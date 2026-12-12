@@ -187,6 +187,10 @@ func RegisterRoutes(r *gin.Engine, st store.Store, eng *orchestrator.Engine, mc 
 	api.POST("/config/reload", AdminMiddleware(), h.reloadConfig)
 	api.POST("/prompt/init", AdminMiddleware(), h.initPrompts)
 	api.POST("/tenant/prompt/init", h.initTenantPrompts)
+	api.GET("/tenant/prompt/status", h.getTenantPromptStatus)
+	api.GET("/tenant/prompts", h.listTenantPrompts)
+	api.GET("/tenant/prompts/detail", h.getTenantPromptDetail)
+	api.PATCH("/tenant/prompts/detail", h.saveTenantPromptBody)
 
 	r.GET("/ping", func(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"message": "pong"})

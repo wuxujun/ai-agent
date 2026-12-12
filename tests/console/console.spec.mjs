@@ -99,6 +99,115 @@ test('settings initializes only the current tenant and allows retry after errors
   await expect(initialize).toBeEnabled();
 });
 
+test('Prompt management appears after setup and shows raw versioned tenant prompts', async ({ page }) => {
+  let initialized = false;
+  const promptName = 'teams/wiki/planner';
+  const bindings = [{ team: 'wiki', role: 'planner', selector: { label: 'production' } }];
+  await page.route('**/api/tenant/prompt/status', route => route.fulfill({
+    json: initialized
+      ? { enabled: true, state: 'enabled', initialized_at: '2026-11-01T12:00:00Z', processed: 1 }
+      : { enabled: false, state: 'not_initialized' },
+  }));
+  await page.route('**/api/tenant/prompt/init', route => {
+    initialized = true;
+    return route.fulfill({ json: { status: 'ok', processed: 1, existing: 1, created: 0 } });
+  });
+  await page.route(/\/api\/tenant\/prompts\/?(?:\?.*)?$/, route => initialized
+    ? route.fulfill({ json: {
+      items: [{ name: promptName, bindings, latest_version: 2, labels: ['latest', 'production'] }],
+      teams: ['wiki'], page: 1, pages: 1, total: 1,
+    } })
+    : route.fulfill({ status: 403, json: { code: 'prompt_management_not_initialized' } }));
+  await page.route('**/api/tenant/prompts/detail?*', route => {
+    const query = new URL(route.request().url()).searchParams;
+    expect(query.get('name')).toBe(promptName);
+    const prompt = query.get('version') === '1'
+      ? { version: 1, labels: ['production'], type: 'chat', prompt: [{ role: 'user', content: '历史正文' }] }
+      : { version: 2, labels: ['latest'], type: 'text', prompt: '<img src=x onerror=alert(1)> 原始正文' };
+    return route.fulfill({ json: { prompt, versions: [2, 1], bindings } });
+  });
+  await login(page);
+  const nav = page.locator('#nav').getByRole('link', { name: 'Prompt 管理', exact: true });
+  await expect(nav).toBeHidden();
+  await page.goto('/console#/prompts');
+  await page.getByRole('link', { name: '前往设置' }).click();
+  await expect(page.getByText('当前租户尚未初始化。')).toBeVisible();
+  await page.getByRole('button', { name: '初始化 Prompt Team', exact: true }).click();
+  await expect(nav).toBeVisible();
+  await page.getByRole('link', { name: '打开 Prompt 管理' }).click();
+  await expect(nav).toHaveAttribute('aria-current', 'page');
+  await page.getByRole('link', { name: promptName, exact: true }).click();
+  await expect(page.locator('pre')).toContainText('<img src=x onerror=alert(1)> 原始正文');
+  await expect(page.locator('#view img')).toHaveCount(0);
+  await page.getByLabel('Prompt 版本').selectOption('1');
+  await expect(page.locator('pre')).toHaveText('历史正文');
+  await page.reload();
+  await expect(nav).toBeVisible();
+  await expect(page.locator('pre')).toHaveText('历史正文');
+  await page.getByRole('button', { name: '导航', exact: true }).click();
+  await expect(page.locator('#account-navigation').getByRole('link', { name: 'Prompt 管理', exact: true })).toBeVisible();
+});
+
+test('Prompt editor saves a new chat version and keeps the draft on conflict', async ({ page }) => {
+  const name = 'teams/wiki/writer';
+  const bindings = [{ team: 'wiki', role: 'writer', selector: { label: 'production' } }];
+  let version = 2;
+  let text = '当前正文';
+  let attempts = 0;
+  const chat = body => [
+    { role: 'system', content: body },
+    { type: 'placeholder', name: 'history' },
+    { role: 'user', content: '' },
+  ];
+  const latest = () => ({ name, type: 'chat', version, labels: ['latest'], prompt: chat(text) });
+  await page.route('**/api/tenant/prompt/status', route => route.fulfill({ json: { enabled: true } }));
+  await page.route('**/api/tenant/prompts/detail?*', route => {
+    expect(new URL(route.request().url()).searchParams.get('name')).toBe(name);
+    if (route.request().method() === 'PATCH') {
+      attempts++;
+      expect(route.request().headers()['x-console-csrf']).toBeTruthy();
+      const input = route.request().postDataJSON();
+      expect(input).toEqual({ base_version: version, prompt: ['我的草稿', ''] });
+      version++;
+      if (attempts === 1) {
+        text = '其他编辑者保存的正文';
+        return route.fulfill({ status: 409, json: { code: 'prompt_version_conflict' } });
+      }
+      text = input.prompt[0];
+      return route.fulfill({ status: 201, json: { prompt: latest(), created: true } });
+    }
+    const historical = new URL(route.request().url()).searchParams.has('version');
+    const prompt = historical ? { ...latest(), version: 2, labels: ['production'], prompt: chat('当前正文') } : latest();
+    const versions = Array.from({ length: version - 1 }, (_, index) => version - index);
+    return route.fulfill({ json: { prompt, bindings, versions } });
+  });
+  await login(page);
+  await page.goto(`/console#/prompts?name=${encodeURIComponent(name)}`);
+  const edit = page.getByRole('button', { name: '编辑正文', exact: true });
+  const save = page.getByRole('button', { name: '保存新版本', exact: true });
+  const field = page.getByLabel('消息 1 · system');
+  await edit.click();
+  await expect(save).toBeDisabled();
+  await expect(page.getByLabel('消息 3 · user')).toHaveValue('');
+  await field.fill('我的草稿');
+  await save.click();
+  await expect(page.getByRole('alert')).toContainText('草稿已保留');
+  await expect(field).toHaveValue('我的草稿');
+  await expect(page.getByRole('link', { name: '在新标签页查看最新版本' })).toBeVisible();
+  await expect(save).toBeDisabled();
+  await page.getByRole('button', { name: '取消', exact: true }).click();
+  await page.getByRole('button', { name: '刷新', exact: true }).click();
+  await expect(page.locator('pre').first()).toHaveText('其他编辑者保存的正文');
+  await edit.click();
+  await field.fill('我的草稿');
+  await save.click();
+  await expect(page.getByRole('status')).toHaveText('已保存为 v4。');
+  await expect(page.locator('pre').first()).toHaveText('我的草稿');
+  await page.getByLabel('Prompt 版本').selectOption('2');
+  await expect(page.locator('pre').first()).toHaveText('当前正文');
+  await expect(edit).toBeHidden();
+});
+
 test('account navigation supports keyboard dismissal and narrow screens', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 800 });
   await login(page);
