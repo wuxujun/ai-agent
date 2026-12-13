@@ -2,6 +2,10 @@
 @apiKey = replace-with-tenant-api-key
 @approvalId = replace-with-approval-id
 
+### Build version (public)
+GET {{baseUrl}}/api/version
+Accept: application/json
+
 ### Sessions: only duplicate IDs return 409; storage failures return safe 500.
 POST {{baseUrl}}/api/sessions
 X-API-Key: {{apiKey}}
