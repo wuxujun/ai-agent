@@ -273,12 +273,13 @@ const maxBatchConcurrency = 5
 // runBatchParallel executes a batch of read-only steps concurrently.
 func (c *Coordinator) runBatchParallel(ctx context.Context, task *types.Task, batch []ResearchStep) (evidence []StepEvidence, anyFailed bool) {
 	type result struct {
-		ev      *StepEvidence
-		tr      types.StepTrace
-		failed  bool
-		elapsed time.Duration
-		action  string
-		err     error
+		ev       *StepEvidence
+		tr       types.StepTrace
+		failed   bool
+		executed bool
+		elapsed  time.Duration
+		action   string
+		err      error
 	}
 
 	results := make([]result, len(batch))
@@ -334,12 +335,13 @@ func (c *Coordinator) runBatchParallel(ctx context.Context, task *types.Task, ba
 				}
 
 				results[idx] = result{
-					ev:      ev,
-					tr:      tr,
-					failed:  failed,
-					elapsed: elapsed,
-					action:  s.Action,
-					err:     err,
+					ev:       ev,
+					tr:       tr,
+					failed:   failed,
+					executed: executed,
+					elapsed:  elapsed,
+					action:   s.Action,
+					err:      err,
 				}
 			}
 		}()
@@ -352,7 +354,9 @@ func (c *Coordinator) runBatchParallel(ctx context.Context, task *types.Task, ba
 
 	// Merge results back into task state (in order)
 	for _, r := range results {
-		if c.Metrics != nil {
+		// Steps skipped because ctx was already cancelled never reached the
+		// executor; do not record them as executor latency/error samples.
+		if c.Metrics != nil && r.executed {
 			c.Metrics.ObserveExecutor(r.elapsed, r.err, r.action)
 		}
 		audit := c.inspectStepEvidence(ctx, task, r.ev, r.failed)
@@ -385,11 +389,14 @@ func (c *Coordinator) runBatchParallel(ctx context.Context, task *types.Task, ba
 			anyFailed = true
 		}
 	}
+	// The whole batch is charged even when cancellation skipped some steps
+	// (contract asserted by coordinator_concurrency_test).
 	task.ToolBudget -= len(batch)
+	// Update status before notifying so subscribers observe the current state.
+	task.Status = types.StatusRunning
 	if c.EventCallback != nil {
 		c.EventCallback(task.ID, task.Status)
 	}
-	task.Status = types.StatusRunning
 	return
 }
 
