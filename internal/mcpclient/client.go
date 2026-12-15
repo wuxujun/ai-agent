@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/cookiejar"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -102,8 +101,8 @@ func New(config Config) (*Client, error) {
 		return nil, fmt.Errorf("mcp server %q endpoint rejected by policy: %w", config.Name, err)
 	}
 	client := policy.ConfiguredHTTPClient(timeout, config.AllowPrivateNetwork)
-	jar, _ := cookiejar.New(nil)
-	client.Jar = jar
+	// No cookie jar: one client is shared by all tenants/tasks, so server-set
+	// cookies must never leak between callers.
 	return newWithHTTPClient(config, client), nil
 }
 
@@ -196,7 +195,31 @@ func (c *Client) ListTools(ctx context.Context) ([]Tool, error) {
 	return nil, errors.New("tools/list exceeded 100 pages")
 }
 
+// ErrSessionExpired is returned when the server rejects the session (HTTP 404
+// with a session header set). Calls are transparently retried once.
+var ErrSessionExpired = errors.New("mcp session expired")
+
+func (c *Client) resetSession() {
+	c.initializeMu.Lock()
+	c.initialized = false
+	c.initializeMu.Unlock()
+	c.headersMu.Lock()
+	c.sessionHeaders = make(map[string]string)
+	c.headersMu.Unlock()
+}
+
 func (c *Client) CallTool(ctx context.Context, name string, arguments map[string]any) (*CallResult, error) {
+	result, err := c.callTool(ctx, name, arguments)
+	if errors.Is(err, ErrSessionExpired) {
+		c.resetSession()
+		result, err = c.callTool(ctx, name, arguments)
+	}
+	return result, err
+}
+
+const maxBinaryContentBytes = 4 << 10
+
+func (c *Client) callTool(ctx context.Context, name string, arguments map[string]any) (*CallResult, error) {
 	if err := c.Initialize(ctx); err != nil {
 		return nil, err
 	}
@@ -227,7 +250,12 @@ func (c *Client) CallTool(ctx context.Context, name string, arguments map[string
 			continue
 		}
 		if len(item.Data) > 0 {
-			parts = append(parts, string(item.Data))
+			// Never inline base64 image/audio payloads into the LLM context.
+			if item.Type == "image" || item.Type == "audio" || len(item.Data) > maxBinaryContentBytes {
+				parts = append(parts, fmt.Sprintf("[%s content omitted: %d bytes]", item.Type, len(item.Data)))
+			} else {
+				parts = append(parts, string(item.Data))
+			}
 			continue
 		}
 		// Preserve embedded resources, resource links, audio and future content
@@ -365,10 +393,24 @@ func (c *Client) send(ctx context.Context, payload any) ([]byte, http.Header, er
 	if readErr != nil {
 		return nil, resp.Header, readErr
 	}
+	if resp.StatusCode == http.StatusNotFound && c.hasSession() {
+		return nil, resp.Header, ErrSessionExpired
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, resp.Header, fmt.Errorf("POST returned status %d: %s", resp.StatusCode, remoteErrorText(strings.TrimSpace(string(body))))
 	}
 	return body, resp.Header, nil
+}
+
+func (c *Client) hasSession() bool {
+	c.headersMu.RLock()
+	defer c.headersMu.RUnlock()
+	for _, name := range sessionHeaderNames {
+		if c.sessionHeaders[name] != "" {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *Client) headers() map[string]string {

@@ -391,6 +391,9 @@ type MCPServerConfig struct {
 	Disabled            bool   `mapstructure:"disabled"`
 	Required            bool   `mapstructure:"required"`
 	AllowPrivateNetwork bool   `mapstructure:"allow_private_network"`
+	// ReadOnly is an explicit operator assertion that the server's tools have
+	// no side effects. Only read-only MCP tools may run in parallel batches.
+	ReadOnly bool `mapstructure:"read_only"`
 	// Empty preserves shared access; a non-empty list requires a bound tenant.
 	AllowedTenants []string `mapstructure:"allowed_tenants"`
 }

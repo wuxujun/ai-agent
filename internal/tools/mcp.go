@@ -136,6 +136,8 @@ func RegisterMCPTools(ctx context.Context, servers []config.MCPServerConfig, reg
 				description:    remote.Description,
 				properties:     cloneMap(remote.Properties()),
 				required:       remote.Required(),
+				passthrough:    mcpSchemaIsOpen(remote.InputSchema),
+				readOnly:       server.config.ReadOnly,
 				risk:           mcpRiskLevel(server.config.RiskLevel),
 				client:         server.client,
 				allowedTenants: append([]string(nil), server.config.AllowedTenants...),
@@ -230,12 +232,17 @@ type mcpRemoteTool struct {
 	description    string
 	properties     map[string]any
 	required       []string
+	readOnly       bool
+	passthrough    bool // schema allows params beyond "properties" (oneOf/anyOf/additionalProperties)
 	risk           types.RiskLevel
 	client         *mcpclient.Client
 	allowedTenants []string
 }
 
 func (t *mcpRemoteTool) IsMCPTool() bool { return true }
+
+// IsReadOnly reports the operator's read_only assertion for this server.
+func (t *mcpRemoteTool) IsReadOnly() bool { return t.readOnly }
 
 func (t *mcpRemoteTool) Name() string { return t.localName }
 
@@ -250,7 +257,30 @@ func (t *mcpRemoteTool) Description() string {
 	return fmt.Sprintf("[%s MCP; untrusted server description] %s", t.serverName, description)
 }
 
-func (t *mcpRemoteTool) Parameters() map[string]any { return cloneMap(t.properties) }
+func (t *mcpRemoteTool) Parameters() map[string]any { return deepCloneMap(t.properties) }
+
+func deepCloneMap(source map[string]any) map[string]any {
+	cloned := make(map[string]any, len(source))
+	for key, value := range source {
+		cloned[key] = deepCloneValue(value)
+	}
+	return cloned
+}
+
+func deepCloneValue(value any) any {
+	switch typed := value.(type) {
+	case map[string]any:
+		return deepCloneMap(typed)
+	case []any:
+		out := make([]any, len(typed))
+		for i, v := range typed {
+			out[i] = deepCloneValue(v)
+		}
+		return out
+	default:
+		return value
+	}
+}
 
 func (t *mcpRemoteTool) RiskLevel() types.RiskLevel { return t.risk }
 
@@ -285,9 +315,15 @@ func (t *mcpRemoteTool) Execute(ctx context.Context, _ string, params map[string
 		return nil, err
 	}
 	arguments := make(map[string]any, len(t.properties))
-	for name := range t.properties {
-		if value, exists := params[name]; exists {
+	if t.passthrough {
+		for name, value := range params {
 			arguments[name] = value
+		}
+	} else {
+		for name := range t.properties {
+			if value, exists := params[name]; exists {
+				arguments[name] = value
+			}
 		}
 	}
 	result, err := t.client.CallTool(ctx, t.remoteName, arguments)
@@ -302,6 +338,23 @@ func (t *mcpRemoteTool) Execute(ctx context.Context, _ string, params map[string
 		Query:       t.serverName + "/" + t.remoteName,
 		Observation: observation,
 	}, nil
+}
+
+// mcpSchemaIsOpen reports whether filtering arguments by top-level
+// "properties" would silently drop legal parameters.
+func mcpSchemaIsOpen(schema map[string]any) bool {
+	if props, _ := schema["properties"].(map[string]any); len(props) == 0 {
+		return true
+	}
+	for _, key := range []string{"oneOf", "anyOf", "allOf", "patternProperties"} {
+		if _, ok := schema[key]; ok {
+			return true
+		}
+	}
+	if v, ok := schema["additionalProperties"]; ok && v != false {
+		return true
+	}
+	return false
 }
 
 func isStringSchema(value any) bool {
@@ -358,6 +411,29 @@ func cloneMap(source map[string]any) map[string]any {
 		cloned[key] = value
 	}
 	return cloned
+}
+
+// IsParallelSafe reports whether a tool may run concurrently with others.
+// Built-in tools rely on RiskLevel; untrusted MCP tools additionally require
+// an explicit read_only declaration, because risk_level only controls approval.
+func IsParallelSafe(candidate Tool) bool {
+	if candidate == nil || candidate.RiskLevel() != types.RiskLevelLow {
+		return false
+	}
+	if !IsMCPTool(candidate) {
+		return true
+	}
+	type readOnly interface{ IsReadOnly() bool }
+	if marked, ok := candidate.(readOnly); ok {
+		return marked.IsReadOnly()
+	}
+	type unwrapper interface{ Unwrap() Tool }
+	if wrapped, ok := candidate.(unwrapper); ok {
+		if marked, ok := wrapped.Unwrap().(readOnly); ok {
+			return marked.IsReadOnly()
+		}
+	}
+	return false
 }
 
 // IsMCPTool reports whether a registry entry wraps a dynamically discovered

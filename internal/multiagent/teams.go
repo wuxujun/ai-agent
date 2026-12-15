@@ -295,6 +295,25 @@ func teamLogger(ctx context.Context) *slog.Logger {
 
 // GetTeamsConfig loads and parses teams.yaml if it exists.
 // Hot-reloads on demand by not caching the result forever.
+// applyRuntimeTeamOverrides applies process-level rollout settings to the
+// given team. It only creates the team when no teams.yaml defined any team
+// (built-in default); otherwise an unknown name stays unknown.
+func applyRuntimeTeamOverrides(cfg *TeamsConfig, name string) {
+	team, ok := cfg.Teams[name]
+	if !ok && len(cfg.Teams) > 0 {
+		return
+	}
+	runtimeCfg := config.Get().MultiAgent
+	if envWorkflow := os.Getenv("AI_AGENT_MULTIAGENT_WORKFLOW"); envWorkflow != "" {
+		team.Workflow = parseWorkflow(envWorkflow)
+	}
+	if configuredRuntime := strings.TrimSpace(runtimeCfg.Runtime); configuredRuntime != "" {
+		team.Runtime = parseOrchestrationRuntime(configuredRuntime)
+	}
+	team.DAGCanaryPercent = runtimeCfg.DAGCanaryPercent
+	cfg.Teams[name] = team
+}
+
 func GetTeamsConfig() *TeamsConfig {
 	cfg := &TeamsConfig{
 		ActiveTeam: "default",
@@ -317,19 +336,7 @@ func GetTeamsConfig() *TeamsConfig {
 	if configuredTeam := strings.TrimSpace(runtimeCfg.Team); configuredTeam != "" {
 		cfg.ActiveTeam = configuredTeam
 	}
-	if envWorkflow := os.Getenv("AI_AGENT_MULTIAGENT_WORKFLOW"); envWorkflow != "" {
-		team := cfg.Teams[cfg.ActiveTeam]
-		team.Workflow = parseWorkflow(envWorkflow)
-		cfg.Teams[cfg.ActiveTeam] = team
-	}
-	if configuredRuntime := strings.TrimSpace(runtimeCfg.Runtime); configuredRuntime != "" {
-		team := cfg.Teams[cfg.ActiveTeam]
-		team.Runtime = parseOrchestrationRuntime(configuredRuntime)
-		cfg.Teams[cfg.ActiveTeam] = team
-	}
-	team := cfg.Teams[cfg.ActiveTeam]
-	team.DAGCanaryPercent = runtimeCfg.DAGCanaryPercent
-	cfg.Teams[cfg.ActiveTeam] = team
+	applyRuntimeTeamOverrides(cfg, cfg.ActiveTeam)
 	if envPolicy := os.Getenv("AI_AGENT_MULTIAGENT_RESUME_CONFIG_POLICY"); envPolicy != "" {
 		cfg.ResumeConfigPolicy = parseResumeConfigPolicy(envPolicy)
 	} else {

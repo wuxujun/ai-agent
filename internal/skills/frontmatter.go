@@ -71,6 +71,12 @@ func parseFrontmatter(content string) (frontmatter, bool) {
 					fm.AllowedTools = append(fm.AllowedTools, strings.Trim(item, `"'`))
 				}
 			} else {
+				if strings.HasPrefix(val, "[") && strings.HasSuffix(val, "]") {
+					val = strings.TrimSpace(val[1 : len(val)-1])
+					if val == "" {
+						continue // "[]" => explicit empty allowlist
+					}
+				}
 				for _, item := range strings.Split(val, ",") {
 					item = strings.Trim(strings.TrimSpace(item), `"'`)
 					if item == "" {

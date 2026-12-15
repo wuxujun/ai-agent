@@ -80,6 +80,7 @@ func teamsConfigForTask(task *types.Task) (*TeamsConfig, error) {
 		return nil, fmt.Errorf("multi-agent team %q is not configured", selected)
 	}
 	config.ActiveTeam = selected
+	applyRuntimeTeamOverrides(config, selected)
 	applyTeamOverlay(task.ID, config)
 	return config, nil
 }

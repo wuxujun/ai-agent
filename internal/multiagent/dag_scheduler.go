@@ -80,8 +80,9 @@ func (c *Coordinator) runResearchPhase(ctx context.Context, task *types.Task, st
 						"estimated_tokens_per_step", estPerStep,
 					)
 					// Return the trimmed steps back to the front of currentSteps
-					trimmed := batch[maxParallel:]
-					batch = batch[:maxParallel]
+					// Clone before re-queueing: trimmed and batch share a backing array.
+					trimmed := append([]ResearchStep(nil), batch[maxParallel:]...)
+					batch = batch[:maxParallel:maxParallel]
 					currentSteps = append(trimmed, currentSteps...)
 				}
 			}
@@ -167,6 +168,7 @@ func (c *Coordinator) runResearchPhase(ctx context.Context, task *types.Task, st
 						task.Status = types.StatusFailed
 						result.Complete = false
 						result.Reason = "critic_rejected_recovery_plan"
+						result.Err = fmt.Errorf("critic rejected recovery plan: %w", replanErr)
 						return result
 					}
 				} else {
@@ -194,7 +196,7 @@ func (c *Coordinator) runResearchPhase(ctx context.Context, task *types.Task, st
 // are forced through the serial approval path.
 func isReadOnlyAction(action string) bool {
 	registered, ok := tools.Get(action)
-	return ok && registered.RiskLevel() == types.RiskLevelLow
+	return ok && tools.IsParallelSafe(registered)
 }
 
 // requiresSequentialDiscovery identifies read-only tools whose output commonly
@@ -247,11 +249,28 @@ func isApprovalGateTrace(trace types.StepTrace) bool {
 		if evidence.Path == "user_feedback" && evidence.Query == "disapproval" {
 			return true
 		}
-		if evidence.Path == "approval" && evidence.Query == "handler_unavailable" {
+		if evidence.Path == "approval" && (evidence.Query == "handler_unavailable" || evidence.Query == "previously_rejected") {
 			return true
 		}
 	}
 	return false
+}
+
+// userRejectedActions returns the actions the user explicitly rejected in
+// this task (recorded by the approval engine as user_feedback/disapproval).
+func userRejectedActions(task *types.Task) map[string]bool {
+	rejected := make(map[string]bool)
+	if task == nil {
+		return rejected
+	}
+	for _, trace := range task.Trace {
+		for _, evidence := range trace.Evidence {
+			if evidence.Path == "user_feedback" && evidence.Query == "disapproval" && trace.Action != "" {
+				rejected[trace.Action] = true
+			}
+		}
+	}
+	return rejected
 }
 
 func appendUnresolvedReason(task *types.Task, reason string) {
@@ -417,6 +436,23 @@ func (c *Coordinator) runBatchSerial(ctx context.Context, task *types.Task, batc
 		log.Info("Executing research step", "task_id", task.ID, "step_num", task.StepCount+1, "step_id", step.ID, "action", step.Action, "desc", step.Description)
 
 		tool, ok := tools.Get(step.Action)
+		if ok && tool.RiskLevel() == types.RiskLevelHigh && userRejectedActions(task)[step.Action] {
+			// The user already rejected this action in this task; do not ask
+			// again and never execute it via leftover or re-proposed steps.
+			task.Trace = append(task.Trace, types.StepTrace{
+				Step:        task.StepCount,
+				Goal:        task.Goal,
+				Action:      step.Action,
+				Query:       buildStepQuery(step),
+				Observation: fmt.Sprintf("[%s] skipped: action was previously rejected by the user", agentLabel),
+				Error:       "previously rejected by user",
+				Evidence:    []types.Evidence{{Path: "approval", Query: "previously_rejected", Lines: []string{"High-risk action was not executed."}}},
+				AgentRole:   agentRole,
+			})
+			task.StepCount++
+			anyFailed = true
+			continue
+		}
 		if ok && tool.RiskLevel() == types.RiskLevelHigh {
 			if c.SuspendForApproval == nil {
 				fatalErr = fmt.Errorf("high-risk action %q requires an approval handler", step.Action)
