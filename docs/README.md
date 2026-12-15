@@ -1,5 +1,7 @@
 # 项目文档索引
 
+**编排 / Team / Skill / MCP 审查与修复（2026-12-15）：[修复记录](编排Team-Skill-MCP审查与修复_2026-12-15.md)。** 修复 Critic 否决被绕过、MCP 会话跨租户共享与过期不重连、参数被静默丢弃、低风险 MCP 工具自动并行、多智能体不执行 Skill `allowed-tools`、Skill 匹配可被措辞触发、已拒绝操作重放、Team 运行时覆盖只作用于默认 Team 等问题。新增 MCP `read_only` 配置和 `AI_AGENT_TEAMS_FILE`。`internal/...` 全部测试与三包 race 通过；第三批修改的测试结果待确认；`tests/` 中 ci.yml 的 job 名不一致问题暂不处理。
+
 **PostgreSQL 备份入口（2026-10-25）：[备份指南](../deploy/backup/README.md)。** 新增本机/Docker 备份脚本、归档检查和校验清单，失败保留 partial，不删除旧备份。8 项测试含独立 PostgreSQL 备份恢复往返通过；业务库仅 dry-run，尚未实际备份。
 
 **候选取消与关闭验收（2026-10-25）：[验收记录](候选取消与关闭验收_2026-10-25.md)。** 直接 HTTP 生命周期 28 项通过：排队/执行取消、SIGINT、暂停持久化和显式恢复；Postman 故障回归 42 项、全仓与定向 race 通过。文档单独记录 Postman 转发层未及时释放下游连接的限制。

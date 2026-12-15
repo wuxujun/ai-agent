@@ -1,0 +1,37 @@
+{
+  "source_revision": "3f84f45ff55a5b8646d191ffb549c1d1b24993e1",
+  "go_version": "1.26.9",
+  "test_arch": "darwin/arm64",
+  "cpu": "Apple M4 Max",
+  "full_test_exit_code": 0,
+  "package_outcomes": {
+    "pass": 59,
+    "skip": 6
+  },
+  "top_level_test_outcomes": {
+    "pass": 1724,
+    "skip": 55
+  },
+  "vet_exit_code": 0,
+  "race": {
+    "exit_code": 0,
+    "packages": [
+      "internal/api",
+      "internal/orchestrator",
+      "internal/multiagent",
+      "internal/store",
+      "internal/config"
+    ],
+    "count": 1,
+    "timeout": "180s"
+  },
+  "benchmark_repetitions": 3,
+  "benchmark_iterations_per_repetition": 50,
+  "scope": "local synthetic fixtures; no provider calls, production HTTP capacity, external DB or browser acceptance",
+  "benchmark_exit_code": 0,
+  "notes": [
+    "Initial sandbox test run failed on local listener restrictions; superseded by successful full unsandboxed run.",
+    "Final benchmarks ran after full tests and vet, before race tests; exploratory overlapping measurements excluded.",
+    "Skipped package events represent packages without test files; skipped top-level tests include opt-in tests and subprocess helper entrypoints."
+  ]
+}

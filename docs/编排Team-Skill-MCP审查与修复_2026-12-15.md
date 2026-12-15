@@ -1,0 +1,138 @@
+# 编排 / Team / Skill / MCP 审查与修复记录（2026-12-15）
+
+范围：`internal/multiagent`（Coordinator、DAG 调度、Team 配置、Skill 注入）、`internal/mcpclient`、`internal/tools/mcp*.go`、`internal/skills`、`internal/policy`（URL 校验）、`cmd/server/mcp_builder.go`。`.worktrees/` 下的副本未审查。审批、存储、API 层不在本轮范围内。
+
+相关提交：
+
+| 提交 | 内容 |
+| --- | --- |
+| `a0545e8` | 第一、二批修复（编排、MCP、Skill、Team、已拒绝操作重放、`read_only` 并行声明、多智能体 `allowed-tools`） |
+| `8521fbf` | `local-rag-file-search` 声明 `allowed-tools`；三份配置补充 MCP `read_only` 说明。该提交同时带入了此前未提交的 SKILL.md v1.1.0 重写 |
+| 回归测试提交 | `mcpclient/regression_test.go`、`tools/mcp_regression_test.go`、`multiagent/regression_fixes_test.go` |
+| Critic 否决测试提交 | `multiagent/critic_veto_regression_test.go` |
+| 第三批（本文件编写时尚未确认提交） | MCP SSE 提前返回、租户开放警告、`teams.yaml` 严格字段警告与 `AI_AGENT_TEAMS_FILE` |
+
+## 问题与处理
+
+### 高优先级
+
+| 编号 | 问题 | 处理 | 文件 |
+| --- | --- | --- | --- |
+| H-1 | **Critic 否决可被绕过。** Reviewed 流程中恢复计划被 Critic 拒绝后，`runResearchPhase` 只设置 `task.Status = Failed`，`Err` 为 nil；上层继续进入 Write/Verify，低置信度时自适应深度还会把状态改回 Running 并再次规划。自适应深度里的 Critic 拒绝只 `break`，`Run` 返回 nil | 拒绝时设置 `result.Err`；上层发现 `task.Status == Failed` 立即返回；自适应深度扩展前检查失败状态；自适应深度中被拒绝时返回 error | `dag_scheduler.go`, `coordinator.go` |
+| H-2 | **MCP 会话状态跨租户共享。** 每个 MCP server 只有一个 Client，共享同一个 cookie jar 和会话头 | 移除 cookie jar。启动时对未配置 `allowed_tenants` 的服务器打警告（默认开放行为保持不变，避免单租户部署启动后不可用） | `mcpclient/client.go`, `cmd/server/mcp_builder.go` |
+| H-3 | **多智能体路径不执行 Skill 的 `allowed-tools`。** 白名单只在单智能体 planner 中校验 | 把注入 Skill 的 `allowed-tools` 合并为白名单，规划和重规划后校验；受 `skill.enforce_allowed_tools`（默认 true）控制。未声明 `allowed-tools` 的 Skill 不加限制 | `coordinator_skills.go` |
+| H-4 | **用户措辞可强制触发 Skill，并可导致任务失败。** 匹配使用子串（`sql` 命中 `nosql`），中文 2 个二字词组即命中；命中 Skill 正文合计超过 64KB 时整个 plan/replan 报错 | 改为按词边界计分（名称完全匹配 100、名称各词都出现 50、描述启发 1），最多注入 3 个，超出 64KB 的跳过不报错；中文二字词组门槛提高到 3。**已选中但读不到的 Skill 仍然 fail closed**（现有测试 `TestCoordinatorInjectsSkillsBeforePlanAndReplan` 的要求） | `coordinator_skills.go` |
+
+### 中优先级
+
+| 编号 | 问题 | 处理 | 文件 |
+| --- | --- | --- | --- |
+| M-1 | MCP 会话失效（服务端重启、返回 404）后不会重新初始化，之后的调用持续失败直到进程重启 | 有会话时收到 404 返回 `ErrSessionExpired`，重置会话、重新 initialize 并重试一次 | `mcpclient/client.go` |
+| M-2 | schema 使用 `oneOf/anyOf/allOf/additionalProperties`，或者没有 `properties` 时，`Execute` 只转发 `properties` 中的参数，参数被静默丢弃 | 识别开放 schema（`mcpSchemaIsOpen`），这种情况下参数原样转发 | `tools/mcp.go` |
+| M-3 | SSE 响应用 `io.ReadAll` 读完整个流才解析；服务端保持连接时只能等到超时。`TrimSpace` 会删掉 data 行里有意义的空白 | 读到请求 id 对应的事件就立即返回，跳过通知和服务端请求；data 行只去掉一个前导空格 | `mcpclient/client.go` |
+| M-4 | image/audio 的 base64 `data` 直接拼进 Observation，最多 8MB | image/audio 及超过 4KB 的 `data` 改为占位文本 `[<type> content omitted: N bytes]` | `mcpclient/client.go` |
+| M-5 | `risk_level: low` 的远程 MCP 工具会被当作只读，自动并行执行并跳过审批 | 新增配置 `read_only`。MCP 工具需同时满足 `risk_level: low` 和 `read_only: true` 才能并行，否则串行。审批仍只由 `risk_level` 决定。配置了 `read_only` 但 `risk_level` 不是 low 时启动打警告 | `config/config.go`, `tools/mcp.go`（`IsParallelSafe`）, `dag_scheduler.go`, `cmd/server/mcp_builder.go` |
+| M-6 | 用户拒绝某个操作后，重规划可能再次提出它，最多打扰用户 3 次，重规划次数用完后剩余步骤仍会执行 | 两层防护：重规划后删除已拒绝的高风险步骤（全部被删时重规划失败）；串行执行时遇到已拒绝的高风险操作直接跳过，不再请求审批，并记录 `approval/previously_rejected`，不计入工具步数。**按操作名判断，不区分参数** | `coordinator_skills.go`, `dag_scheduler.go` |
+| M-7 | Token 预算截断并行批次时，`trimmed` 与 `batch` 共用底层数组 | 先克隆，再用三下标切片限制容量 | `dag_scheduler.go` |
+| M-8 | 环境变量和 `config.yaml` 的 Workflow、Runtime、`DAGCanaryPercent` 覆盖只作用于默认 `ActiveTeam`，显式指定 Team 的任务拿不到 | 抽出 `applyRuntimeTeamOverrides`，在 `teamsConfigForTask` 中对任务实际选中的 Team 生效 | `teams.go`, `agent_dispatch.go` |
+| M-9 | `config.yaml` 指定的 team 不在 `teams.yaml` 中时，覆盖逻辑会凭空创建一个全零配置的 Team 并通过校验 | teams.yaml 定义了任何 Team 时不再创建新 Team；没有 teams.yaml 时仍沿用内置 default | `teams.go` |
+
+### 低优先级
+
+| 编号 | 问题 | 处理 | 文件 |
+| --- | --- | --- | --- |
+| L-1 | frontmatter 的 `allowed-tools: [a, b]` 被解析成 `"[a"` 和 `"b]"` | 支持方括号写法；`[]` 表示显式的空白名单 | `skills/frontmatter.go` |
+| L-2 | `mcpRemoteTool.Parameters()` 只做浅拷贝，嵌套 schema 可被调用方修改 | 改为深拷贝 | `tools/mcp.go` |
+| L-3 | `teams.yaml` 按相对路径查找，结果取决于启动目录；拼错的字段被静默忽略 | 新增 `AI_AGENT_TEAMS_FILE` 指定路径；额外用 `KnownFields(true)` 严格解析一次，发现未知字段时**只警告不报错** | `teams_cache.go` |
+| L-4 | Team overlay 是全局 map，中途 panic 时可能残留 | **不需要修改。** 复核发现 `orchestrator/multiagent.go:49` 已用 `defer refineCleanup()` 清理，审查初稿判断有误 | — |
+
+### 未处理
+
+| 问题 | 说明 |
+| --- | --- |
+| Skill 资源列表会列出超过 64KB、实际无法读取的文件 | 调用时才报错，影响较小 |
+| `NewWithHTTPClient` 跳过 URL 策略校验 | 注释已说明由调用方负责；建议只在测试中使用 |
+| 每个 MCP server 的超时默认 15 秒，整次请求共用 | 可在配置中调大 `timeout_seconds` |
+| `tests/release_workflow_test.go` 要求 `ci.yml` 中存在 `test` job，实际 job 名为 `unit` / `race` | 与本次修改无关（`ci.yml` 最后修改于 12-13），按用户要求暂不处理；会阻塞 Release 质量门禁 |
+
+## 行为变化
+
+1. **Critic 拒绝后 `Run` 返回 error**，以前返回 nil 并且任务状态为 Failed。依赖 nil 判断成功的调用方需要调整。
+2. **MCP 并行需要显式声明 `read_only: true`。** 以前只配了 `risk_level: low` 的服务器现在改为串行。
+3. **显式指定的 Team 也会应用运行时覆盖。** 配置中写了不存在的 Team 名会报"未配置"，不再用全零配置运行。
+4. **Skill 匹配变严格**，以前靠子串或中文二字词组命中的 Skill 可能不再自动注入。
+5. **被拒绝的高风险操作名在同一任务内不会再执行**，即使参数不同。
+6. **MCP SSE 读到对应响应就返回**，流中后续的事件不再读取。
+
+## 配置说明
+
+### 让 MCP 工具并行执行
+
+```yaml
+mcp:
+  servers:
+    - name: "github"
+      url: "https://mcp.example.com/mcp"
+      authorization_env: "GITHUB_MCP_AUTHORIZATION"
+      risk_level: "low"   # 不需要审批
+      read_only: true     # 声明工具无副作用，允许并行（每批最多 5 个）
+      allowed_tenants: ["project_a"]   # 多租户部署建议填写，否则启动时警告
+```
+
+两项缺一项就串行执行。只有服务器的工具全部只读时才设置 `read_only: true`，否则有写操作的工具会绕过审批并且并发执行。修改 MCP 配置需要重启。
+
+### 让多智能体执行 Skill 白名单
+
+`skill.enforce_allowed_tools` 默认是 `true`（`config.go:742`），不需要修改。在 `SKILL.md` 的 frontmatter 中声明：
+
+```yaml
+allowed-tools: find_files, search_text, read_file, rag_search, rag_fetch, memory_search, memory_get
+```
+
+当前 Skill 的声明情况：
+
+| Skill | allowed-tools |
+| --- | --- |
+| `code-review` | `find_files, search_text, read_file, git_diff`（原有） |
+| `local-rag-file-search` | `find_files, search_text, read_file, rag_search, rag_fetch, memory_search, memory_get`（本次新增） |
+
+一次任务命中多个 Skill 时，允许的工具取并集。
+
+### 固定 teams.yaml 路径
+
+```sh
+export AI_AGENT_TEAMS_FILE=/opt/ai-agent/teams.yaml
+```
+
+不设置时仍按 `teams.yaml`、`../teams.yaml`、`../../teams.yaml` 的顺序查找。
+
+## 回归覆盖
+
+| 测试 | 覆盖 |
+| --- | --- |
+| `TestCoordinatorCriticRejectedRecoveryPlanStopsWorkflow` | Critic 拒绝恢复计划后 `Run` 返回 error、状态为 Failed、Verifier 未调用、执行器只调用 1 次 |
+| `TestCallToolReinitializesAfterSessionExpiry` | 404 后重新 initialize 并重试成功 |
+| `TestCallToolOmitsBinaryContent` | image `data` 不写入结果文本 |
+| `TestMCPSchemaIsOpen` | 开放 / 封闭 schema 的 5 种情况 |
+| `TestMCPParallelRequiresReadOnly` | 只有 low 加 read_only 才能并行；nil 工具不可并行 |
+| `TestMCPParametersDeepCopy` | `Parameters()` 返回深拷贝 |
+| `TestSkillMatchUsesWordBoundaries` | `sql` 不命中 `nosql`，名称完全匹配得 100 分 |
+| `TestDropRejectedStepsRemovesReproposedAction` | 重规划删除已拒绝步骤；只剩被拒绝步骤时报错 |
+| `TestSerialBatchSkipsPreviouslyRejectedAction` | 已拒绝的操作被跳过且不再请求审批 |
+| `TestEnforceSkillAllowlist` | 白名单内允许、白名单外拒绝、无白名单时不限制 |
+| `TestRuntimeOverridesDoNotCreatePhantomTeam` | 覆盖不会创建未配置的 Team |
+
+第三批（SSE 提前返回、启动警告、严格字段警告）尚未添加专门的测试。
+
+## 验证状态
+
+| 检查 | 结果 |
+| --- | --- |
+| `go build ./...` | 通过（第二批之后） |
+| `go test ./internal/...` | 全部通过（第二批之后） |
+| `go test -race ./internal/multiagent/ ./internal/mcpclient/ ./internal/tools/` | 通过 |
+| 回归测试与 Critic 否决测试 | 通过 |
+| 第三批修改 | 本文件编写时尚未确认 `go build` / `go test` 结果 |
+| `tests/` 包 | `TestReleaseRequiresSameCommitQualityGate` 失败，原因见"未处理" |
+
+未使用真实 MCP 服务验证，MCP 相关测试均使用进程内模拟服务。

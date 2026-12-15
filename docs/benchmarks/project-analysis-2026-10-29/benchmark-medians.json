@@ -1,0 +1,124 @@
+{
+  "BenchmarkTaskReadCapacity/sqlite/traces_10000/full-16": {
+    "ns/op": 19639973.0,
+    "db-wal-bytes": 28291840.0,
+    "fixture-json-bytes": 12257170.0,
+    "p95-ns": 20582792.0,
+    "samples": 50.0,
+    "B/op": 38327357.0,
+    "allocs/op": 319103.0
+  },
+  "BenchmarkTaskReadCapacity/sqlite/traces_10000/stream_snapshot-16": {
+    "ns/op": 4093550.0,
+    "db-wal-bytes": 28291840.0,
+    "fixture-json-bytes": 12257170.0,
+    "p95-ns": 4436000.0,
+    "samples": 50.0,
+    "B/op": 1920.0,
+    "allocs/op": 50.0
+  },
+  "BenchmarkTaskReadCapacity/sqlite/traces_10000/metadata-16": {
+    "ns/op": 29401.0,
+    "db-wal-bytes": 28291840.0,
+    "fixture-json-bytes": 12257170.0,
+    "p95-ns": 32666.0,
+    "samples": 50.0,
+    "B/op": 4368.0,
+    "allocs/op": 119.0
+  },
+  "BenchmarkTaskReadCapacity/sqlite/traces_10000/trace_first_100-16": {
+    "ns/op": 231192.0,
+    "db-wal-bytes": 28291840.0,
+    "fixture-json-bytes": 12257170.0,
+    "p95-ns": 257166.0,
+    "samples": 50.0,
+    "B/op": 339584.0,
+    "allocs/op": 3630.0
+  },
+  "BenchmarkTaskReadCapacity/sqlite/traces_10000/trace_tail_100-16": {
+    "ns/op": 231472.0,
+    "db-wal-bytes": 28291840.0,
+    "fixture-json-bytes": 12257170.0,
+    "p95-ns": 251583.0,
+    "samples": 50.0,
+    "B/op": 341201.0,
+    "allocs/op": 3931.0
+  },
+  "BenchmarkTaskConcurrentCapacity/sqlite/traces_10000/readers_16-16": {
+    "ns/op": 114409211.0,
+    "db-wal-bytes": 28291840.0,
+    "pool-wait-ns/op": 97973338.0,
+    "pool-waits": 846.0,
+    "read-p95-ns": 318625708.0,
+    "reads": 800.0,
+    "total-ops/s": 148.6,
+    "write-p95-ns": 229010125.0,
+    "writes": 50.0,
+    "B/op": 15644540.0,
+    "allocs/op": 269109.0
+  },
+  "BenchmarkTaskAppendProgress/sqlite/traces_1000/full-16": {
+    "ns/op": 3919068.0,
+    "p95-ns": 4242167.0,
+    "samples": 50.0,
+    "B/op": 1595083.0,
+    "allocs/op": 25798.0
+  },
+  "BenchmarkTaskAppendProgress/sqlite/traces_1000/progress-16": {
+    "ns/op": 223633.0,
+    "p95-ns": 264250.0,
+    "samples": 50.0,
+    "B/op": 42685.0,
+    "allocs/op": 225.0
+  },
+  "BenchmarkTaskAppendProgress/sqlite/traces_10000/full-16": {
+    "ns/op": 47544557.0,
+    "p95-ns": 49213250.0,
+    "samples": 50.0,
+    "B/op": 15639852.0,
+    "allocs/op": 268819.0
+  },
+  "BenchmarkTaskAppendProgress/sqlite/traces_10000/progress-16": {
+    "ns/op": 485559.0,
+    "p95-ns": 499750.0,
+    "samples": 50.0,
+    "B/op": 76888.0,
+    "allocs/op": 586.0
+  },
+  "BenchmarkEventBusFanoutCapacity/subscribers_1/full_false-16": {
+    "ns/op": 85.84,
+    "subscribers": 1.0,
+    "B/op": 0.0,
+    "allocs/op": 0.0
+  },
+  "BenchmarkEventBusFanoutCapacity/subscribers_1/full_true-16": {
+    "ns/op": 35.0,
+    "subscribers": 1.0,
+    "B/op": 0.0,
+    "allocs/op": 0.0
+  },
+  "BenchmarkEventBusFanoutCapacity/subscribers_100/full_false-16": {
+    "ns/op": 3320.0,
+    "subscribers": 100.0,
+    "B/op": 0.0,
+    "allocs/op": 0.0
+  },
+  "BenchmarkEventBusFanoutCapacity/subscribers_100/full_true-16": {
+    "ns/op": 495.8,
+    "subscribers": 100.0,
+    "B/op": 0.0,
+    "allocs/op": 0.0
+  },
+  "BenchmarkEventBusFanoutCapacity/subscribers_1000/full_false-16": {
+    "ns/op": 28093.0,
+    "subscribers": 1000.0,
+    "B/op": 0.0,
+    "allocs/op": 0.0
+  },
+  "BenchmarkEventBusFanoutCapacity/subscribers_1000/full_true-16": {
+    "ns/op": 3068.0,
+    "subscribers": 1000.0,
+    "B/op": 0.0,
+    "allocs/op": 0.0
+  }
+}
