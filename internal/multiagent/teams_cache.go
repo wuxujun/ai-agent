@@ -1,7 +1,9 @@
 package multiagent
 
 import (
+	"bytes"
 	"os"
+	"strings"
 	"path/filepath"
 	"sync"
 	"time"
@@ -62,6 +64,14 @@ func loadTeamsFileCached() ([]byte, bool) {
 		}
 		return teamsFileCache.data, teamsFileCache.data != nil
 	}
+	// Strict decoding surfaces misspelled keys that yaml.Unmarshal silently
+	// ignores. It only warns so existing deployments keep working.
+	strict := yaml.NewDecoder(bytes.NewReader(data))
+	strict.KnownFields(true)
+	var strictProbe TeamsConfig
+	if err := strict.Decode(&strictProbe); err != nil && err.Error() != "EOF" {
+		log.Warn("teams.yaml contains unknown or misspelled fields; they are ignored", "path", stamp.path, "error", err)
+	}
 	teamsFileCache.stamp = stamp
 	teamsFileCache.data = data
 	teamsFileCache.lastError = nil
@@ -69,7 +79,13 @@ func loadTeamsFileCached() ([]byte, bool) {
 }
 
 func statTeamsFile() (teamsFileStamp, bool) {
-	for _, candidate := range teamsFileCandidates {
+	candidates := teamsFileCandidates
+	// AI_AGENT_TEAMS_FILE pins the file so lookup no longer depends on the
+	// process working directory.
+	if explicit := strings.TrimSpace(os.Getenv("AI_AGENT_TEAMS_FILE")); explicit != "" {
+		candidates = []string{explicit}
+	}
+	for _, candidate := range candidates {
 		info, err := os.Stat(candidate)
 		if err != nil || info.IsDir() {
 			continue

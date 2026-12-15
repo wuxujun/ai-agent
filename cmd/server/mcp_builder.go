@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/wuxujun/ai-agent/internal/config"
@@ -51,6 +52,15 @@ func buildMCPRuntimeWithRegistrar(ctx context.Context, cfg *config.Config, regis
 			return nil, errors.Join(initErr, fmt.Errorf("cleanup partially initialized MCP services: %w", closeErr))
 		}
 		return nil, initErr
+	}
+	for _, server := range cfg.MCP.Servers {
+		if !server.Disabled && len(server.AllowedTenants) == 0 {
+			slog.Warn("MCP server is shared by all tenants; set allowed_tenants to restrict access",
+				"server", server.Name)
+		}
+		if !server.Disabled && server.ReadOnly && !strings.EqualFold(strings.TrimSpace(server.RiskLevel), "low") {
+			slog.Warn("MCP read_only has no effect unless risk_level is \"low\"", "server", server.Name)
+		}
 	}
 	for serverName, failure := range summary.Failures {
 		slog.Warn("optional MCP service unavailable", "server", serverName, "error", failure)
