@@ -12,6 +12,7 @@
 | Critic 否决测试提交 | `multiagent/critic_veto_regression_test.go` |
 | `153a6d6` | 第三批：MCP SSE 提前返回、租户开放与 `read_only` 无效配置警告、`teams.yaml` 严格字段警告与 `AI_AGENT_TEAMS_FILE`，及其测试 |
 | `f82c0bc` | API 层：多租户时强制 `workspace_root`；校验自定义任务 ID；新增 `api.auth.disallow_client_task_id` |
+| `f050d22` | JWT：JWKS 刷新移出验证器锁，并发刷新共享一次请求 |
 
 ## 问题与处理
 
@@ -180,3 +181,42 @@ export AI_AGENT_TEAMS_FILE=/opt/ai-agent/teams.yaml
 ### 验证状态
 
 `go test -count=1 ./internal/api/` 通过；`go test -count=1 ./internal/config/` 通过。
+
+## 第三轮：认证与恢复
+
+范围：`api/jwt.go`、`api/console_session.go`、`api/middleware.go`（认证中间件）、`api/task_restore.go`、`orchestrator/approval_recovery_lease.go`、`cmd/server/production_hardening.go`。`engine_approvals.go` 的启动恢复扫描，以及存储层的导入/恢复实现（`task_restore*.go`、`sqlite_restore_versions.go`、`task_export*.go`）未逐行审查，只确认了其 SQL 参数化。
+
+### 已修复
+
+| 编号 | 问题 | 处理 | 文件 |
+| --- | --- | --- | --- |
+| N-2 | **JWKS 刷新阻塞全部 Bearer 认证（可用性）。** `cachedKeys` 在网络请求期间持有锁，JWKS 服务变慢时，所有 JWT 验证排队，最长等待 `jwks_request_timeout_seconds` | 锁内只判断缓存；网络请求在锁外进行。缓存有效的请求立即返回。同时需要新密钥的请求共享一次拉取。共享拉取不受单个请求取消影响，等待者被取消时立即返回。拉取失败保留旧密钥。"每 5 秒最多强制刷新一次"的限制不变 | `api/jwt.go` |
+
+### 低风险注意事项（未修改）
+
+| 编号 | 说明 | 建议 |
+| --- | --- | --- |
+| N-1 | 控制台退出登录的吊销记录只在当前进程内存中（代码注释已说明）。多实例部署时，被盗 Cookie 在其他实例上仍可使用，直到 8 小时会话到期或上游 token 过期 | 需要时把吊销记录放入 Redis |
+| N-3 | 全局 `api.api_key` 认证为 `default` 租户且带管理员权限 | 多租户部署时按超级管理员凭据保管，或不配置，只用各租户自己的 key |
+
+### 检查后确认无问题
+
+| 模块 | 结论 |
+| --- | --- |
+| JWT | 只接受 RSA 和允许的算法；强制校验签发方、受众、过期时间；密钥至少 2048 位、指数合法、重复 kid 拒绝；无 kid 时仅在 JWKS 只有一把密钥时可用；JWKS 响应最大 1MB、不跟随重定向、有 SSRF 防护；租户字段格式校验 |
+| 控制台会话 | Cookie 使用 AES-GCM 加密，HttpOnly、SameSite=Strict，非本机时加 Secure；写操作要求 CSRF token（常量时间比较）与同源；每个请求重新验证 Cookie 中保存的 Bearer token；支持密钥轮换 |
+| 认证中间件 | API Key 常量时间比较；`X-API-Key` 不转发给 JWT/introspection；未配置 API Key 时拒绝访问；管理员只由本地租户配置决定；`require_known_tenant` 默认 true |
+| 测试身份 | `testPrincipal` 只能通过 `export_test.go` 设置，正式构建无法触发，且配置了 API Key 时不生效 |
+| 任务恢复校验 | 需要管理员；URL 参数白名单；数据量 4KB 到 8MB；在独立临时环境中校验，不写入正式存储 |
+| 审批恢复租约 | 恢复前抢占任务租约并续期；获取后重新读取任务，租户变化则中止；租约丢失时取消后续执行 |
+
+### 回归覆盖
+
+| 测试 | 覆盖 |
+| --- | --- |
+| `TestJWKSRefreshDoesNotBlockCachedCallers` | 两个未知 kid 请求只发出 1 次 JWKS 请求；拉取挂起时，使用缓存密钥的请求 2 秒内返回；两个等待者都拿到新密钥 |
+| `TestJWKSWaiterCancellation` | 等待者被取消后立即返回 `context.Canceled`，共享拉取照常成功 |
+
+### 验证状态
+
+`go test -count=1 -race ./internal/api/ -run 'JWKS|JWT|Jwt'` 通过，无数据竞争；`go test -count=1 ./internal/api/` 通过。
