@@ -13,6 +13,7 @@
 | `153a6d6` | 第三批：MCP SSE 提前返回、租户开放与 `read_only` 无效配置警告、`teams.yaml` 严格字段警告与 `AI_AGENT_TEAMS_FILE`，及其测试 |
 | `f82c0bc` | API 层：多租户时强制 `workspace_root`；校验自定义任务 ID；新增 `api.auth.disallow_client_task_id` |
 | `f050d22` | JWT：JWKS 刷新移出验证器锁，并发刷新共享一次请求 |
+| `67e4159` | 审批恢复：旧数据中通过 API 取消的任务不再恢复执行已批准的操作 |
 
 ## 问题与处理
 
@@ -220,3 +221,36 @@ export AI_AGENT_TEAMS_FILE=/opt/ai-agent/teams.yaml
 ### 验证状态
 
 `go test -count=1 -race ./internal/api/ -run 'JWKS|JWT|Jwt'` 通过，无数据竞争；`go test -count=1 ./internal/api/` 通过。
+
+## 第四轮：审批恢复与导出/导入
+
+范围：`orchestrator/engine_approvals.go`（`RecoverApprovedApproval`、`RecoverRejectedApproval`、`isRecoverableApprovalTask`）、`orchestrator/approval_recovery_dispatch.go`、`api/task_export.go`、`store/task_restore.go`（`decodeJointRestore`、`TaskRestoreSandbox`）、`approvalcrypto` 的 AAD 绑定。
+
+### 已修复
+
+| 编号 | 问题 | 处理 | 文件 |
+| --- | --- | --- | --- |
+| R-1 | **旧数据中用户主动取消的任务可能恢复执行已批准的操作（低）。** 没有 `TerminationKind` 的旧任务按 `ErrorCode` 判断是否可恢复，`task_canceled` 同时用于 API 取消和进程内部取消。用户通过 API 取消时若审批已批准未执行，重启后该操作可能被执行 | 新增 `legacyUserCancellation()`：旧数据中 `ErrorCode == "task_canceled"` 且错误信息含 "via API" 时不恢复，与新数据的 `user_cancelled` 一致。进程内部取消（"Task was canceled."）、客户端断开、超时仍可恢复。`cmd/server/build.go` 的 `recoverableStartupFailure` 只做候选筛选，最终由 `isRecoverableApprovalTask` 把关，未修改 | `orchestrator/engine_approvals.go` |
+
+### 检查后确认无问题
+
+| 模块 | 结论 |
+| --- | --- |
+| 已批准审批的恢复 | 校验任务与审批的 ID、租户和可恢复状态；先抢任务租约再抢审批租约并重新读取；过期拒绝；密文与租户/任务/审批 ID/用途绑定（AEAD 附加数据，长度前缀），跨任务或跨租户无法解密；操作名必须与审批请求一致；修改过的参数重新做参数和策略校验；检查预算；用条件更新把审批标为"已消费"，同一审批最多执行一次；执行结果经过注入检测与相关性过滤；租约丢失时不保存、不继续 |
+| 恢复分发 | 任务与审批租户不一致时拒绝；分发方式由启动时代码决定，不受任务内容或请求影响；失败不回退到旧路径 |
+| 任务导出 | 需要管理员；参数白名单；租户必须已登记；数据量 4KB 到 8MB；按租户读取 |
+| 导入校验 | JSON 严格解析且规范化后逐字节一致；schema、SHA-256、包含/排除清单必须匹配；任务租户必须是请求租户；trace 序号连续、记忆属于同一会话、审批格式合法、数量与清单一致；只写入独立的临时 SQLite，不恢复执行；导出数据不含租约、工作区文件和密钥 |
+
+### 回归覆盖
+
+| 测试 | 覆盖 |
+| --- | --- |
+| `TestLegacyAPICancellationIsNotApprovalRecoverable` | API 取消（含 FinalAnswer 中有 `context canceled`）不恢复；普通取消、客户端断开、超时恢复 |
+
+### 验证状态
+
+`go test -count=1 ./internal/orchestrator/ ./cmd/server/` 通过。
+
+### 尚未审查
+
+沙箱（`policy/containersandbox`）、工具实现（`execute_code`、`write_file`、`http_fetch` 等）、Wiki / Brain 模块。
