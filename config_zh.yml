@@ -492,6 +492,9 @@ mcp:
   #     tool_prefix: "mcp_github"
   #     # 远程工具默认是高风险，需要经过现有审批流程。
   #     risk_level: "high"
+  #     # 并行执行必须同时满足 risk_level: "low" 且 read_only: true。
+  #     # read_only 表示该服务的工具无副作用；否则 MCP 工具一律串行。
+  #     read_only: false
   #     timeout_seconds: 15
   #     # 此服务允许发现的最大工具数（默认64）。
   #     max_tools: 64
@@ -609,6 +612,8 @@ skill:
   # 扫描 Skill 的根目录（其中包含 <name>/SKILL.md）。
   # 环境变量覆盖：AI_AGENT_SKILL_ROOT
   root: "skills"
+  # 在单智能体和多智能体规划中强制执行 Skill 的 allowed-tools（默认 true）。
+  # enforce_allowed_tools: true
 
 # Web 搜索配置
 search:

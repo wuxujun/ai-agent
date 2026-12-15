@@ -80,7 +80,7 @@ api:
   # The legacy api_key above remains the "default" administrator principal.
   tenants:
     project_a:
-      # api_key: "XKT#2026"
+      # api_key: "" # inject through the deployment's secret management
       admin: false
       # Empty/tenant keeps tenant-wide approval decisions; deny forbids them.
       # actors permits only verified personal IDs in this local allowlist.
@@ -512,6 +512,10 @@ mcp:
   #     tool_prefix: "mcp_github"
   #     # Remote tools default to high risk and therefore require approval.
   #     risk_level: "high"
+  #     # Parallel execution requires BOTH risk_level: "low" AND read_only: true.
+  #     # read_only asserts the server's tools have no side effects; otherwise
+  #     # MCP tools always run serially.
+  #     read_only: false
   #     timeout_seconds: 15
   #     # Maximum discovered tools accepted from this server (default 64).
   #     max_tools: 64
@@ -664,7 +668,7 @@ skill:
   # Root directory scanned for skills (containing <name>/SKILL.md).
   # Env override: AI_AGENT_SKILL_ROOT
   root: "skills"
-  # Enforce the active skill allowed-tools in single-agent planning; hot-reloadable.
+  # Enforce skill allowed-tools in single-agent and multi-agent planning; hot-reloadable.
   # enforce_allowed_tools: true # default; set false to disable
 
 # Web search configuration

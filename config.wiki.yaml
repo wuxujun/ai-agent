@@ -467,6 +467,8 @@ mcp:
   #     tool_prefix: "mcp_github"
   #     # Remote tools default to high risk and therefore require approval.
   #     risk_level: "high"
+  #     # Parallel execution requires BOTH risk_level: "low" AND read_only: true.
+  #     read_only: false
   #     timeout_seconds: 15
   #     # Maximum discovered tools accepted from this server (default 64).
   #     max_tools: 64
@@ -582,6 +584,8 @@ skill:
   # Root directory scanned for skills (containing <name>/SKILL.md).
   # Env override: AI_AGENT_SKILL_ROOT
   root: "skills"
+  # Enforce skill allowed-tools in single-agent and multi-agent planning (default true).
+  # enforce_allowed_tools: true
 
 # Web search configuration
 search:
