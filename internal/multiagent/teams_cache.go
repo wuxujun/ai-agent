@@ -2,6 +2,8 @@ package multiagent
 
 import (
 	"bytes"
+	"errors"
+	"io"
 	"os"
 	"strings"
 	"path/filepath"
@@ -66,16 +68,25 @@ func loadTeamsFileCached() ([]byte, bool) {
 	}
 	// Strict decoding surfaces misspelled keys that yaml.Unmarshal silently
 	// ignores. It only warns so existing deployments keep working.
-	strict := yaml.NewDecoder(bytes.NewReader(data))
-	strict.KnownFields(true)
-	var strictProbe TeamsConfig
-	if err := strict.Decode(&strictProbe); err != nil && err.Error() != "EOF" {
+	if err := teamsUnknownFieldsError(data); err != nil {
 		log.Warn("teams.yaml contains unknown or misspelled fields; they are ignored", "path", stamp.path, "error", err)
 	}
 	teamsFileCache.stamp = stamp
 	teamsFileCache.data = data
 	teamsFileCache.lastError = nil
 	return data, true
+}
+
+// teamsUnknownFieldsError decodes strictly and returns an error naming any
+// field TeamsConfig does not know. Valid or empty documents return nil.
+func teamsUnknownFieldsError(data []byte) error {
+	strict := yaml.NewDecoder(bytes.NewReader(data))
+	strict.KnownFields(true)
+	var probe TeamsConfig
+	if err := strict.Decode(&probe); err != nil && !errors.Is(err, io.EOF) {
+		return err
+	}
+	return nil
 }
 
 func statTeamsFile() (teamsFileStamp, bool) {
