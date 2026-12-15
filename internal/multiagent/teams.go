@@ -301,20 +301,13 @@ func GetTeamsConfig() *TeamsConfig {
 		Teams:      make(map[string]TeamConfig),
 	}
 
-	// Try loading from teams.yaml in the current directory and parent directories
-	paths := []string{"teams.yaml", "../teams.yaml", "../../teams.yaml"}
-	var data []byte
-	var err error
-	for _, p := range paths {
-		data, err = os.ReadFile(p)
-		if err == nil {
-			break
-		}
-	}
-
-	if err == nil {
+	// teams.yaml is read through a stat-keyed cache: the file is only re-read
+	// when its path, size or mtime changes, and a parse failure keeps serving
+	// the last valid content instead of silently falling back to defaults.
+	if data, ok := loadTeamsFileCached(); ok {
 		if parseErr := yaml.Unmarshal(data, cfg); parseErr != nil {
-			log.Error("Failed to parse teams.yaml", "error", parseErr)
+			// Cached content was validated when stored; this is unexpected.
+			log.Error("Failed to parse cached teams.yaml", "error", parseErr)
 		}
 	}
 
