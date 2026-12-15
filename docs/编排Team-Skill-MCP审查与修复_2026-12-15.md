@@ -132,7 +132,7 @@ export AI_AGENT_TEAMS_FILE=/opt/ai-agent/teams.yaml
 | `go test ./internal/...` | 全部通过（第二批之后） |
 | `go test -race ./internal/multiagent/ ./internal/mcpclient/ ./internal/tools/` | 通过 |
 | 回归测试与 Critic 否决测试 | 通过 |
-| 第三批修改 | 本文件编写时尚未确认 `go build` / `go test` 结果 |
+| 第三批修改 | `go build ./...` 通过；`go test ./internal/mcpclient/ ./internal/multiagent/ ./cmd/server/` 通过 |
 | `tests/` 包 | `TestReleaseRequiresSameCommitQualityGate` 失败，原因见"未处理" |
 
 未使用真实 MCP 服务验证，MCP 相关测试均使用进程内模拟服务。

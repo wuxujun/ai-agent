@@ -1,6 +1,6 @@
 # 项目文档索引
 
-**编排 / Team / Skill / MCP 审查与修复（2026-12-15）：[修复记录](编排Team-Skill-MCP审查与修复_2026-12-15.md)。** 修复 Critic 否决被绕过、MCP 会话跨租户共享与过期不重连、参数被静默丢弃、低风险 MCP 工具自动并行、多智能体不执行 Skill `allowed-tools`、Skill 匹配可被措辞触发、已拒绝操作重放、Team 运行时覆盖只作用于默认 Team 等问题。新增 MCP `read_only` 配置和 `AI_AGENT_TEAMS_FILE`。`internal/...` 全部测试与三包 race 通过；第三批修改的测试结果待确认；`tests/` 中 ci.yml 的 job 名不一致问题暂不处理。
+`internal/...` 全部测试与三包 race 通过，第三批修改构建与定向测试通过；`tests/` 中 ci.yml 的 job 名不一致问题暂不处理。
 
 **PostgreSQL 备份入口（2026-10-25）：[备份指南](../deploy/backup/README.md)。** 新增本机/Docker 备份脚本、归档检查和校验清单，失败保留 partial，不删除旧备份。8 项测试含独立 PostgreSQL 备份恢复往返通过；业务库仅 dry-run，尚未实际备份。
 
