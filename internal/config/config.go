@@ -339,6 +339,10 @@ type APIAuthConfig struct {
 	// RequireTenantWorkspaceRoot rejects non-admin task creation unless the
 	// authenticated tenant has an explicit workspace_root boundary.
 	RequireTenantWorkspaceRoot bool `mapstructure:"require_tenant_workspace_root"`
+	// DisallowClientTaskID rejects caller-supplied task IDs from non-admin
+	// principals. Caller IDs share one global namespace, so a conflict reveals
+	// that another tenant already uses the ID.
+	DisallowClientTaskID bool `mapstructure:"disallow_client_task_id"`
 	// RequireTenantWikiSpace disables shared Wiki fallback for named tenants.
 	// Empty/default tenant IDs retain legacy single-tenant behavior.
 	RequireTenantWikiSpace bool `mapstructure:"require_tenant_wiki_space"`
@@ -646,6 +650,7 @@ func setupViper() {
 	viper.SetDefault("api.trusted_proxies", []string{})
 	viper.SetDefault("api.auth.mode", "api_key")
 	viper.SetDefault("api.auth.require_tenant_workspace_root", false)
+	viper.SetDefault("api.auth.disallow_client_task_id", false)
 	viper.SetDefault("api.auth.require_tenant_wiki_space", false)
 	viper.SetDefault("api.auth.bearer.validation_mode", "jwks")
 	viper.SetDefault("api.auth.jwt.tenant_claim", "code")
@@ -797,6 +802,7 @@ func setupViper() {
 	_ = viper.BindEnv("api.api_key", "AI_AGENT_API_KEY")
 	_ = viper.BindEnv("api.auth.mode", "AI_AGENT_API_AUTH_MODE")
 	_ = viper.BindEnv("api.auth.require_tenant_workspace_root", "AI_AGENT_API_REQUIRE_TENANT_WORKSPACE_ROOT")
+	_ = viper.BindEnv("api.auth.disallow_client_task_id", "AI_AGENT_API_DISALLOW_CLIENT_TASK_ID")
 	_ = viper.BindEnv("api.auth.require_tenant_wiki_space", "AI_AGENT_API_REQUIRE_TENANT_WIKI_SPACE")
 	_ = viper.BindEnv("approval.ttl_seconds", "AI_AGENT_APPROVAL_TTL_SECONDS")
 	_ = viper.BindEnv("approval.retention_days", "AI_AGENT_APPROVAL_RETENTION_DAYS")

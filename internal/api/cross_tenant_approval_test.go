@@ -67,7 +67,7 @@ func installCrossTenantApprovalIdentity(t *testing.T, simulationURL string) {
 		c.API.Auth = config.APIAuthConfig{Mode: "introspection", Bearer: config.APIBearerConfig{RequireSubject: true}, Introspection: in}
 		c.API.Tenants = map[string]config.APITenantConfig{
 			"6492": {ApprovalMode: "actors", ApprovalActorIDs: []string{expectedIntrospectionActor("6492", "6492")}, ApprovalDisallowSelf: true, ApprovalCrossTenant: true, APIKey: "local-reviewer-key"},
-			"7001": {}, "7002": {},
+			"7001": {WorkspaceRoot: "./testdata"}, "7002": {WorkspaceRoot: "./testdata"},
 		}
 	}))
 }
