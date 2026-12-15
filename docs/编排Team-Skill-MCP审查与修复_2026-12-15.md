@@ -10,7 +10,7 @@
 | `8521fbf` | `local-rag-file-search` 声明 `allowed-tools`；三份配置补充 MCP `read_only` 说明。该提交同时带入了此前未提交的 SKILL.md v1.1.0 重写 |
 | 回归测试提交 | `mcpclient/regression_test.go`、`tools/mcp_regression_test.go`、`multiagent/regression_fixes_test.go` |
 | Critic 否决测试提交 | `multiagent/critic_veto_regression_test.go` |
-| 第三批（本文件编写时尚未确认提交） | MCP SSE 提前返回、租户开放警告、`teams.yaml` 严格字段警告与 `AI_AGENT_TEAMS_FILE` |
+| `153a6d6` | 第三批：MCP SSE 提前返回、租户开放与 `read_only` 无效配置警告、`teams.yaml` 严格字段警告与 `AI_AGENT_TEAMS_FILE`，及其测试 |
 
 ## 问题与处理
 
@@ -121,8 +121,13 @@ export AI_AGENT_TEAMS_FILE=/opt/ai-agent/teams.yaml
 | `TestSerialBatchSkipsPreviouslyRejectedAction` | 已拒绝的操作被跳过且不再请求审批 |
 | `TestEnforceSkillAllowlist` | 白名单内允许、白名单外拒绝、无白名单时不限制 |
 | `TestRuntimeOverridesDoNotCreatePhantomTeam` | 覆盖不会创建未配置的 Team |
+| `TestReadSSEResponseReturnsBeforeStreamCloses` | 服务端保持连接时，读到对应 id 的事件即返回，跳过进度通知，保留 data 中的空白 |
+| `TestReadSSEResponseNoMatch` | 流中没有对应 id 的响应时报错 |
+| `TestMCPConfigWarnings` | 未配置 `allowed_tenants` 时警告；`read_only` 配合非 low 风险时警告；已禁用服务器不警告 |
+| `TestTeamsUnknownFieldsError` | 拼错的字段被报出，合法配置和空文件不报 |
+| `TestTeamsFileEnvOverridesWorkingDirectory` | `AI_AGENT_TEAMS_FILE` 优先于当前目录下的 teams.yaml |
 
-第三批（SSE 提前返回、启动警告、严格字段警告）尚未添加专门的测试。
+第三批的测试在 `153a6d6` 中一起提交。
 
 ## 验证状态
 
