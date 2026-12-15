@@ -11,6 +11,7 @@
 | 回归测试提交 | `mcpclient/regression_test.go`、`tools/mcp_regression_test.go`、`multiagent/regression_fixes_test.go` |
 | Critic 否决测试提交 | `multiagent/critic_veto_regression_test.go` |
 | `153a6d6` | 第三批：MCP SSE 提前返回、租户开放与 `read_only` 无效配置警告、`teams.yaml` 严格字段警告与 `AI_AGENT_TEAMS_FILE`，及其测试 |
+| `f82c0bc` | API 层：多租户时强制 `workspace_root`；校验自定义任务 ID；新增 `api.auth.disallow_client_task_id` |
 
 ## 问题与处理
 
@@ -141,3 +142,41 @@ export AI_AGENT_TEAMS_FILE=/opt/ai-agent/teams.yaml
 | `tests/` 包 | `TestReleaseRequiresSameCommitQualityGate` 失败，原因见"未处理" |
 
 未使用真实 MCP 服务验证，MCP 相关测试均使用进程内模拟服务。
+
+## 第二轮：审批、存储、API 层
+
+范围：`internal/api` 路由与租户中间件、`task_handler.go`、`task_approval_handler.go`、`approval_policy.go`、`orchestrator/approval_bus.go` 与 `engine_approvals.go` 的审批结果处理、`internal/store` 中所有拼接 SQL 的位置。审批恢复/租约、任务恢复与导入、JWT 与控制台会话只做了粗读。
+
+### 已修复
+
+| 编号 | 问题 | 处理 | 文件 |
+| --- | --- | --- | --- |
+| A-1 | **工作区路径不受租户限制（高）。** `api.auth.require_tenant_workspace_root` 默认 false，未配置 `workspace_root` 的租户可把任务工作区指向任意非敏感目录，包括其他租户的项目目录 | 配置了 2 个及以上租户时，未配置 `workspace_root` 的非管理员租户创建任务返回 403。单租户或无租户配置时行为不变 | `api/task_handler.go` |
+| A-2 | **自定义任务 ID 可探测其他租户（低）。** 任务 ID 全局唯一，冲突返回 409，可判断其他租户是否用过某个 ID | 自定义 ID 使用 `validRequestID` 校验格式（最长 128，字母数字和 `-_.:`）。新增 `api.auth.disallow_client_task_id`（环境变量 `AI_AGENT_API_DISALLOW_CLIENT_TASK_ID`，默认 false），开启后非管理员不能自定义 ID | `api/task_handler.go`, `config/config.go` |
+
+**破坏性变更：** 已部署的多租户实例中，未配置 `workspace_root` 的非管理员租户升级后不能再创建任务。升级前需要为每个非管理员租户配置 `workspace_root`。仓库中的三份配置只有一个租户 `project_a`，且已配置，不受影响。`disallow_client_task_id` 默认关闭，因为现有客户端和测试大量使用自定义 ID。
+
+### 检查后确认无问题
+
+| 方面 | 结论 |
+| --- | --- |
+| SQL 注入 | `internal/store` 中 18 处字符串拼接 SQL 均为代码常量列名/表名/排序表达式与 `$n` 占位符，用户输入全部参数化。`ORDER BY %s` 只取固定字符串或 pgvector 距离表达式 |
+| 路由租户隔离 | `/api/tasks/:id/*` 全部经过 `TaskTenantMiddleware`，租户不匹配返回 404。审批、会话、记忆按 ID 访问时在存储层按调用者租户过滤。删除全部任务/记忆、导出、指标、配置重载需要管理员 |
+| 审批重复/重放 | 持久化审批使用"仅待审批时更新"的原子操作，重复返回 409，过期返回 410。审批单必须属于 URL 中的任务。Redis 总线校验租户；指定审批 ID 未匹配时不会回退批准同任务的其他审批 |
+| 自批 | 开启 `approval_disallow_self` 后，创建者与审批人都必须是已验证的个人身份，actor 来自认证结果，不能从请求体伪造 |
+| 审批时修改参数 | 修改后的参数经过 `ValidateToolArguments` 与 `ValidateApprovalPolicy`；经 Redis 转发到其他实例时，执行端 `engine_approvals.go:669` 会再次校验 |
+| 跨租户审批 | 需要同时满足：显式开启、`approval_mode: actors`、禁止自批、审批人在名单中 |
+
+### 回归覆盖
+
+| 测试 | 覆盖 |
+| --- | --- |
+| `TestCreateTaskMultiTenantRequiresWorkspaceRoot` | 2 个租户时，未配置 `workspace_root` 返回 403，已配置返回 201 |
+| `TestCreateTaskClientIDValidation` | 格式不合法的 ID 返回 400，合法 ID 返回 201 |
+| `TestCreateTaskDisallowClientTaskID` | 开关开启后，非管理员自定义 ID 返回 400，不带 ID 返回 201，管理员自定义 ID 返回 201 |
+
+`cross_tenant_approval_test.go` 与 `self_approval_test.go` 中用于创建任务的租户补充了 `WorkspaceRoot`，以符合新规则。
+
+### 验证状态
+
+`go test -count=1 ./internal/api/` 通过；`go test -count=1 ./internal/config/` 通过。
