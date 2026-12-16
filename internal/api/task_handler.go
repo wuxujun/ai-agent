@@ -23,6 +23,7 @@ import (
 
 type CreateTaskRequest struct {
 	ID             string `json:"id"`
+	TenantID       string `json:"tenant_id"`
 	SessionID      string `json:"session_id"`
 	Goal           string `json:"goal"`
 	Workspace      string `json:"workspace"`
@@ -62,7 +63,10 @@ func (h *Handler) createTask(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "team is only supported for multiagent mode"})
 		return
 	}
-	principal := principalFromGin(c)
+	principal, ok := applyRequestTenant(c, req.TenantID)
+	if !ok {
+		return
+	}
 	runtimeConfig := config.Get()
 	tenant, tenantConfigured := runtimeConfig.API.Tenants[principal.TenantID]
 	if tenant.ApprovalDisallowSelf && !(bearerIdentity{ActorID: principal.ActorID}).personal() {
