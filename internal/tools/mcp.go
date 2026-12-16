@@ -137,8 +137,8 @@ func RegisterMCPTools(ctx context.Context, servers []config.MCPServerConfig, reg
 				properties:     cloneMap(remote.Properties()),
 				required:       remote.Required(),
 				passthrough:    mcpSchemaIsOpen(remote.InputSchema),
-				readOnly:       server.config.ReadOnly,
-				risk:           mcpRiskLevel(server.config.RiskLevel),
+				readOnly:       mcpToolReadOnly(server.config, remote.Name),
+				risk:           mcpRiskLevel(mcpToolRiskLevel(server.config, remote.Name)),
 				client:         server.client,
 				allowedTenants: append([]string(nil), server.config.AllowedTenants...),
 			})
@@ -194,6 +194,35 @@ func discoverMCPServer(parent context.Context, item discoveredMCPServer) discove
 	maxTools := server.MaxTools
 	if maxTools <= 0 {
 		maxTools = 64
+	}
+	if len(server.IncludeTools) > 0 {
+		allowed := make(map[string]bool, len(server.IncludeTools))
+		for _, name := range server.IncludeTools {
+			allowed[strings.TrimSpace(name)] = true
+		}
+		filtered := remoteTools[:0:0]
+		found := make(map[string]bool, len(allowed))
+		for _, remote := range remoteTools {
+			if allowed[remote.Name] {
+				filtered = append(filtered, remote)
+				found[remote.Name] = true
+			}
+		}
+		var missing []string
+		for name := range allowed {
+			if name != "" && !found[name] {
+				missing = append(missing, name)
+			}
+		}
+		if len(missing) > 0 {
+			sort.Strings(missing)
+			closeCtx, closeCancel := context.WithTimeout(context.Background(), 2*time.Second)
+			_ = client.Close(closeCtx)
+			closeCancel()
+			item.err = fmt.Errorf("include_tools not offered by server: %s", strings.Join(missing, ", "))
+			return item
+		}
+		remoteTools = filtered
 	}
 	if len(remoteTools) > maxTools {
 		closeCtx, closeCancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -337,7 +366,22 @@ func (t *mcpRemoteTool) Execute(ctx context.Context, _ string, params map[string
 	return &ToolResult{
 		Query:       t.serverName + "/" + t.remoteName,
 		Observation: observation,
+		Structured:  append([]byte(nil), result.StructuredContent...),
 	}, nil
+}
+
+func mcpToolRiskLevel(server config.MCPServerConfig, remoteName string) string {
+	if override, ok := server.ToolOverrides[remoteName]; ok && strings.TrimSpace(override.RiskLevel) != "" {
+		return override.RiskLevel
+	}
+	return server.RiskLevel
+}
+
+func mcpToolReadOnly(server config.MCPServerConfig, remoteName string) bool {
+	if override, ok := server.ToolOverrides[remoteName]; ok && override.ReadOnly != nil {
+		return *override.ReadOnly
+	}
+	return server.ReadOnly
 }
 
 // mcpSchemaIsOpen reports whether filtering arguments by top-level
