@@ -31,6 +31,8 @@ type PostgresStore struct {
 	paradeDBReady    bool
 	memoryIndexGate  memoryIndexGate
 	retrievalMetrics RetrievalMetrics
+	secondaryIndex   SecondaryMemoryIndex
+	indexSync        *indexSyncQueue
 }
 
 // RetrievalMetrics receives low-cardinality aggregate retrieval telemetry.
@@ -334,6 +336,7 @@ func (p *PostgresStore) GetTenantLLMUsage(ctx context.Context, tenantID string, 
 
 // Close closes the database connection.
 func (p *PostgresStore) Close() error {
+	p.indexSync.close()
 	p.memoryIndexGate.close()
 	return p.db.Close()
 }
@@ -925,7 +928,7 @@ func (p *PostgresStore) NextSessionTaskSequence(ctx context.Context, id, tenantI
 	return 0, ErrSessionArchived
 }
 
-func (p *PostgresStore) DeleteTask(ctx context.Context, id string) (bool, error) {
+func (p *PostgresStore) deleteTaskPrimary(ctx context.Context, id string) (bool, error) {
 	tx, err := p.db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
@@ -964,7 +967,7 @@ func (p *PostgresStore) DeleteTask(ctx context.Context, id string) (bool, error)
 	return count > 0, nil
 }
 
-func (p *PostgresStore) DeleteAllTasks(ctx context.Context) (int64, error) {
+func (p *PostgresStore) deleteAllTasksPrimary(ctx context.Context) (int64, error) {
 	tx, err := p.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
@@ -996,7 +999,7 @@ func (p *PostgresStore) DeleteAllTasks(ctx context.Context) (int64, error) {
 }
 
 // SaveMemory persists a memory entry to Postgres.
-func (p *PostgresStore) SaveMemory(ctx context.Context, mem *types.Memory) error {
+func (p *PostgresStore) saveMemoryPrimary(ctx context.Context, mem *types.Memory) error {
 	embJSON, err := json.Marshal(mem.Embedding)
 	if err != nil {
 		return err
@@ -1092,7 +1095,7 @@ func (p *PostgresStore) ListMemories(ctx context.Context, filter ListMemoryFilte
 	return items, rows.Err()
 }
 
-func (p *PostgresStore) DeleteMemory(ctx context.Context, id, tenantID string) (bool, error) {
+func (p *PostgresStore) deleteMemoryPrimary(ctx context.Context, id, tenantID string) (bool, error) {
 	query := `DELETE FROM memories WHERE id = $1`
 	args := []any{id}
 	if tenantID != "" {
@@ -1107,7 +1110,7 @@ func (p *PostgresStore) DeleteMemory(ctx context.Context, id, tenantID string) (
 	return count > 0, err
 }
 
-func (p *PostgresStore) DeleteAllMemories(ctx context.Context, tenantID string) (int64, error) {
+func (p *PostgresStore) deleteAllMemoriesPrimary(ctx context.Context, tenantID string) (int64, error) {
 	query := `DELETE FROM memories`
 	args := []any{}
 	if tenantID != "" {
@@ -1273,13 +1276,13 @@ func usePostgresPGVector() bool {
 	if cfg == nil {
 		return false
 	}
-	mode := strings.ToLower(strings.TrimSpace(cfg.Store.VectorSearch))
+	mode := cfg.EffectivePostgresVectorSearch()
 	return mode == "pgvector" || mode == "paradedb"
 }
 
 func usePostgresParadeDB() bool {
 	cfg := config.Get()
-	return cfg != nil && strings.EqualFold(strings.TrimSpace(cfg.Store.VectorSearch), "paradedb")
+	return cfg != nil && cfg.EffectivePostgresVectorSearch() == "paradedb"
 }
 
 func configuredPGVectorDimension() int {
@@ -1542,6 +1545,19 @@ func configuredParadeDBRanking() (int, float64) {
 func (p *PostgresStore) QueryMemories(ctx context.Context, query string, embedding []float32, limit int) ([]*types.Memory, error) {
 	ctx, span := tracer.Start(ctx, "store.postgres.query_memories")
 	defer span.End()
+	if p.secondaryIndex != nil {
+		mems, err := p.querySecondaryIndex(ctx, query, embedding, limit)
+		if err == nil {
+			span.SetAttributes(attribute.Bool("agent.store.secondary_index_used", true), attribute.Int("agent.store.memory_count", len(mems)))
+			return mems, nil
+		}
+		span.RecordError(err)
+		span.SetAttributes(attribute.Bool("agent.store.secondary_index_fallback", true))
+		if p.retrievalMetrics != nil {
+			p.retrievalMetrics.IncRetrievalFallback(ctx)
+		}
+		log.Warn("secondary memory index query failed; falling back to PostgreSQL ranking", "error", err)
+	}
 
 	span.SetAttributes(
 		attribute.Bool("agent.query.has_embedding", len(embedding) > 0),
