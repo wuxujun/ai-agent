@@ -293,6 +293,7 @@ func (r *Runtime) Observe(event CallEvent) {
 }
 
 func (r *Runtime) ObserveContext(ctx context.Context, event CallEvent) {
+	logLLMCall(ctx, event)
 	r.mu.RLock()
 	activeObserver := r.observer
 	r.mu.RUnlock()

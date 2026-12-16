@@ -137,7 +137,12 @@ func (t *WebSearchTool) Execute(ctx context.Context, workspace string, params ma
 
 // Keep upstream text and request URLs out of errors: they flow into retry logs,
 // persisted traces and telemetry. The caller owns URL policy and transport.
-func executeWebSearchRequest(client *http.Client, req *http.Request, isFirecrawl bool, query string) (*ToolResult, error) {
+func executeWebSearchRequest(client *http.Client, req *http.Request, isFirecrawl bool, query string) (result *ToolResult, err error) {
+	started := time.Now()
+	status, bodyBytes := 0, 0
+	defer func() {
+		logExternalHTTP(req.Context(), "web_search", req.URL.String(), started, status, bodyBytes, err)
+	}()
 	resp, err := client.Do(req)
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
@@ -149,6 +154,7 @@ func executeWebSearchRequest(client *http.Client, req *http.Request, isFirecrawl
 		return nil, fmt.Errorf("web_search transport failed")
 	}
 	defer resp.Body.Close()
+	status = resp.StatusCode
 
 	if resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("web_search upstream HTTP status %d", resp.StatusCode)
@@ -156,6 +162,7 @@ func executeWebSearchRequest(client *http.Client, req *http.Request, isFirecrawl
 
 	// 1MB limit is plenty for structured JSON or HTML snippets
 	body, err := io.ReadAll(io.LimitReader(resp.Body, (1<<20)+1))
+	bodyBytes = len(body)
 	if err != nil {
 		if req.Context().Err() != nil {
 			return nil, req.Context().Err()

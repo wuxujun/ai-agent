@@ -67,14 +67,17 @@ func (t *HttpFetchTool) Execute(ctx context.Context, workspace string, params ma
 		return nil, err
 	}
 
+	started := time.Now()
 	resp, err := client.Do(req)
 	if err != nil {
+		logExternalHTTP(ctx, "http_fetch", url, started, 0, 0, err)
 		return nil, err
 	}
 	defer resp.Body.Close()
 
 	// Use LimitReader to prevent DoS/OOM from extremely large files (e.g. infinite streams)
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 4000))
+	logExternalHTTP(ctx, "http_fetch", url, started, resp.StatusCode, len(body), err)
 	if err != nil {
 		return nil, err
 	}
