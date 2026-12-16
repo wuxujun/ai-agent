@@ -1,5 +1,7 @@
 # 项目文档索引
 
+**依赖升级、CI 修复、外部调用可观测性与控制台认证排查（2026-12-16）：[记录](依赖升级-CI修复与外部调用可观测性_2026-12-16.md)。** 为修复 govulncheck 可达漏洞升级 Go 1.26.12、OpenTelemetry v1.47.0，并因 otel/log v1.x 迁移到 ADK v2.10.0（`agent.Context`、`Capabilities()`）；修复 race 测试与 gitleaks 误报；embedding 改为 OpenAI 兼容接口（独立密钥 `AI_AGENT_LLM_SCENES_EMBEDDING_API_KEY`）；LLM、embedding、MCP、RAG、网页工具、Meilisearch 调用增加 `duration_ms` 日志；第三方 RAG `search_top_k` / `search_min_score` 可配置；控制台登录 401 排查（`.env` 的 `AUTH_MODE=hybrid` 覆盖 introspection、token 过期）并新增 console / JWT 拒绝原因日志；X-API-Key 调用可用 `tenant_id` 指定任务租户；ask 超时说明。
+
 **记忆检索支持 Meilisearch（2026-12-15）：[方案与实现](记忆检索支持Meilisearch方案_2026-12-15.md)。** 新增 `store.vector_search: meilisearch`：Meilisearch 作为可重建的二级索引（默认索引、会话索引两个），向量由 ai-agent 生成（userProvided，1024 维），PostgreSQL 仍为权威数据源，索引不可用时回退 ParadeDB。embedding 改为本机 Ollama `bge-m3`（`/api/embed`，`truncate`、`num_ctx`）。新增 `cmd/memory-reindex`（`--reembed`、临时索引交换、`check`）。Meilisearch 1.12 需开启 `vectorStore` 实验特性。已对 90 条记忆完成重算与重建，`drift=0`。
 
 **提问接口 POST /api/ask（2026-12-15）：[方案与实现](提问接口方案_问题优化-多源检索-审核迭代_2026-12-15.md)。** 只读流程：问题优化 → 并行检索（本地 RAG/xkt `rag_search`、本地 Wiki、MCP `wiki_search`、会话历史：本会话加同租户）→ 对照原始问题审核、按缺口补查（最多 3 轮）→ 带引用整理答案；审核不通过返回低置信度答案。每次提问保存为 `mode: ask` 任务；请求与响应字段沿用任务接口，ask 结果在 `ask` 字段。MCP 新增 `include_tools`、`tool_overrides`，写入类与个人信息类工具不注册。
