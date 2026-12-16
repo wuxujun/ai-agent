@@ -77,6 +77,9 @@ type Config struct {
 		// exact-scan mode, which is still useful for avoiding JSON
 		// deserialization in Go but does not provide ANN indexing.
 		PGVectorDimensions int `mapstructure:"pgvector_dimensions"`
+		// Meilisearch is used when VectorSearch is "meilisearch". PostgreSQL
+		// stays authoritative and uses Meilisearch.FallbackVectorSearch.
+		Meilisearch MeilisearchConfig `mapstructure:"meilisearch"`
 		// ParadeDBCandidateMultiplier controls how many candidates each BM25
 		// and pgvector branch contributes before reciprocal-rank fusion.
 		// 0 uses the default (4).
@@ -175,6 +178,11 @@ type Config struct {
 
 	Embedding struct {
 		Model string `mapstructure:"model"`
+		// NumCtx is sent to Ollama as options.num_ctx. Ollama otherwise loads
+		// the model with a small default window and long inputs fail.
+		NumCtx int `mapstructure:"num_ctx"`
+		// MaxInputChars truncates text before embedding (0 = no limit).
+		MaxInputChars int `mapstructure:"max_input_chars"`
 	} `mapstructure:"embedding"`
 
 	RAG struct {
@@ -265,6 +273,8 @@ type Config struct {
 	} `mapstructure:"skill"`
 
 	Langfuse LangfuseConfig `mapstructure:"langfuse"`
+
+	Ask AskConfig `mapstructure:"ask"`
 }
 
 type LangfuseConfig struct {
@@ -398,8 +408,85 @@ type MCPServerConfig struct {
 	// ReadOnly is an explicit operator assertion that the server's tools have
 	// no side effects. Only read-only MCP tools may run in parallel batches.
 	ReadOnly bool `mapstructure:"read_only"`
+	// IncludeTools, when non-empty, registers only these remote tool names.
+	// Servers that mix read-only, write and personal-data tools must use it.
+	IncludeTools []string `mapstructure:"include_tools"`
+	// ToolOverrides set risk/read-only per remote tool, taking precedence over
+	// the server-level values above.
+	ToolOverrides map[string]MCPToolOverride `mapstructure:"tool_overrides"`
 	// Empty preserves shared access; a non-empty list requires a bound tenant.
 	AllowedTenants []string `mapstructure:"allowed_tenants"`
+}
+
+// MeilisearchConfig configures the secondary memory index. The API key is read
+// only from the environment variable named by APIKeyEnv.
+type MeilisearchConfig struct {
+	URL                   string  `mapstructure:"url"`
+	APIKeyEnv             string  `mapstructure:"api_key_env"`
+	DefaultIndex          string  `mapstructure:"default_index"`
+	SessionIndex          string  `mapstructure:"session_index"`
+	Embedder              string  `mapstructure:"embedder"`
+	Dimensions            int     `mapstructure:"dimensions"`
+	SemanticRatio         float64 `mapstructure:"semantic_ratio"`
+	CandidateMultiplier   int     `mapstructure:"candidate_multiplier"`
+	RequestTimeoutSeconds int     `mapstructure:"request_timeout_seconds"`
+	MaxTextBytes          int     `mapstructure:"max_text_bytes"`
+	// FallbackVectorSearch is the PostgreSQL ranking used when Meilisearch is
+	// unavailable: in_process, pgvector or paradedb.
+	FallbackVectorSearch string `mapstructure:"fallback_vector_search"`
+	Required             bool   `mapstructure:"required"`
+	AllowPrivateNetwork  bool   `mapstructure:"allow_private_network"`
+}
+
+// EffectivePostgresVectorSearch is the ranking PostgreSQL itself performs.
+func (c *Config) EffectivePostgresVectorSearch() string {
+	mode := strings.ToLower(strings.TrimSpace(c.Store.VectorSearch))
+	if mode == "meilisearch" {
+		return strings.ToLower(strings.TrimSpace(c.Store.Meilisearch.FallbackVectorSearch))
+	}
+	return mode
+}
+
+// MCPToolOverride overrides server-level risk settings for one remote tool.
+type MCPToolOverride struct {
+	RiskLevel string `mapstructure:"risk_level"`
+	ReadOnly  *bool  `mapstructure:"read_only"`
+}
+
+// AskSourceMCPConfig binds one registered MCP tool to the ask pipeline.
+type AskSourceMCPConfig struct {
+	// Tool is the local registered name, e.g. "mcp_xkt_rag_search".
+	Tool       string         `mapstructure:"tool"`
+	QueryParam string         `mapstructure:"query_param"`
+	Defaults   map[string]any `mapstructure:"defaults"`
+	// Parser selects the structuredContent decoder: xkt_rag, xkt_wiki or text.
+	Parser string `mapstructure:"parser"`
+	// Label is the citation source label; defaults to "mcp:<tool>".
+	Label string `mapstructure:"label"`
+}
+
+// AskConfig controls POST /api/ask. Read at request time (hot-reloadable).
+type AskConfig struct {
+	Enabled              bool    `mapstructure:"enabled"`
+	MaxRounds            int     `mapstructure:"max_rounds"`
+	MinCoverage          float64 `mapstructure:"min_coverage"`
+	PerSourceTopK        int     `mapstructure:"per_source_top_k"`
+	FinalTopK            int     `mapstructure:"final_top_k"`
+	SourceTimeoutSeconds int     `mapstructure:"source_timeout_seconds"`
+	TotalTimeoutSeconds  int     `mapstructure:"total_timeout_seconds"`
+	MaxEvidenceBytes     int     `mapstructure:"max_evidence_bytes"`
+	History              struct {
+		RecentTasks   int     `mapstructure:"recent_tasks"`
+		IncludeTenant bool    `mapstructure:"include_tenant"`
+		TenantTopK    int     `mapstructure:"tenant_top_k"`
+		TenantWeight  float64 `mapstructure:"tenant_weight"`
+	} `mapstructure:"history"`
+	Sources struct {
+		RAG     bool                 `mapstructure:"rag"`
+		Wiki    bool                 `mapstructure:"wiki"`
+		History bool                 `mapstructure:"history"`
+		MCP     []AskSourceMCPConfig `mapstructure:"mcp"`
+	} `mapstructure:"sources"`
 }
 
 // LLMEndpointConfig is a provider/model profile used by a specific LLM scene.
@@ -745,6 +832,32 @@ func setupViper() {
 	viper.SetDefault("tool.sandbox.tmpfs_mib", 64)
 	viper.SetDefault("skill.root", "skills")
 	viper.SetDefault("skill.enforce_allowed_tools", true)
+	viper.SetDefault("embedding.num_ctx", 8192)
+	viper.SetDefault("embedding.max_input_chars", 6000)
+	viper.SetDefault("store.meilisearch.api_key_env", "AI_AGENT_MEILISEARCH_API_KEY")
+	viper.SetDefault("store.meilisearch.default_index", "ai_agent_memories")
+	viper.SetDefault("store.meilisearch.session_index", "ai_agent_session_memories")
+	viper.SetDefault("store.meilisearch.embedder", "memory")
+	viper.SetDefault("store.meilisearch.semantic_ratio", 0.5)
+	viper.SetDefault("store.meilisearch.candidate_multiplier", 4)
+	viper.SetDefault("store.meilisearch.request_timeout_seconds", 3)
+	viper.SetDefault("store.meilisearch.max_text_bytes", 16384)
+	viper.SetDefault("store.meilisearch.fallback_vector_search", "paradedb")
+	viper.SetDefault("ask.enabled", false)
+	viper.SetDefault("ask.max_rounds", 2)
+	viper.SetDefault("ask.min_coverage", 0.7)
+	viper.SetDefault("ask.per_source_top_k", 5)
+	viper.SetDefault("ask.final_top_k", 8)
+	viper.SetDefault("ask.source_timeout_seconds", 8)
+	viper.SetDefault("ask.total_timeout_seconds", 45)
+	viper.SetDefault("ask.max_evidence_bytes", 24000)
+	viper.SetDefault("ask.history.recent_tasks", 5)
+	viper.SetDefault("ask.history.include_tenant", true)
+	viper.SetDefault("ask.history.tenant_top_k", 3)
+	viper.SetDefault("ask.history.tenant_weight", 0.7)
+	viper.SetDefault("ask.sources.rag", true)
+	viper.SetDefault("ask.sources.wiki", true)
+	viper.SetDefault("ask.sources.history", true)
 	viper.SetDefault("rag.authorization", "")
 	viper.SetDefault("rag.tool_name", "search")
 	viper.SetDefault("rag.context_mode", "jit")
@@ -1903,8 +2016,27 @@ func (c *Config) Validate() error {
 	}
 	switch strings.ToLower(strings.TrimSpace(c.Store.VectorSearch)) {
 	case "", "in_process", "pgvector", "paradedb":
+	case "meilisearch":
+		ms := c.Store.Meilisearch
+		if !strings.EqualFold(strings.TrimSpace(c.Store.Type), "postgres") {
+			return fmt.Errorf("store.vector_search meilisearch requires store.type postgres")
+		}
+		if strings.TrimSpace(ms.URL) == "" || ms.Dimensions <= 0 {
+			return fmt.Errorf("store.meilisearch.url and dimensions are required for vector_search meilisearch")
+		}
+		switch strings.ToLower(strings.TrimSpace(ms.FallbackVectorSearch)) {
+		case "", "in_process", "pgvector", "paradedb":
+		default:
+			return fmt.Errorf("store.meilisearch.fallback_vector_search must be one of in_process, pgvector, or paradedb")
+		}
+		if c.Store.PGVectorDimensions > 0 && c.Store.PGVectorDimensions != ms.Dimensions {
+			return fmt.Errorf("store.pgvector_dimensions (%d) must equal store.meilisearch.dimensions (%d)", c.Store.PGVectorDimensions, ms.Dimensions)
+		}
+		if ms.SemanticRatio < 0 || ms.SemanticRatio > 1 {
+			return fmt.Errorf("store.meilisearch.semantic_ratio must be between 0 and 1")
+		}
 	default:
-		return fmt.Errorf("store.vector_search must be one of in_process, pgvector, or paradedb")
+		return fmt.Errorf("store.vector_search must be one of in_process, pgvector, paradedb, or meilisearch")
 	}
 	if c.Store.PGVectorDimensions < 0 || c.Store.ParadeDBCandidateMultiplier < 0 || c.Store.ParadeDBRRFK < 0 || c.Store.ParadeDBSlowQueryThresholdMS < 0 || c.Store.MemoryCandidateLimit < 0 || c.Store.MemoryDecayRate < 0 {
 		return fmt.Errorf("store pgvector_dimensions, ParadeDB ranking/slow-query settings, memory_candidate_limit, and memory_decay_rate must be >= 0")
