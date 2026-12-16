@@ -93,6 +93,7 @@ func GetEmbedding(ctx context.Context, text string) ([]float32, error) {
 
 	var vec []float32
 	var err error
+	started := time.Now()
 
 	if !providerRegistered || !providerSpec.Supports(llmprovider.CapabilityEmbedding) {
 		return localEmbedding(text), nil
@@ -118,10 +119,20 @@ func GetEmbedding(ctx context.Context, text string) ([]float32, error) {
 			}
 			return localEmbedding(text), nil
 		}
-		log.Warn("Remote embedding failed (falling back to local)", "task_id", logger.TaskID(ctx), "error", err)
+		log.Warn("Remote embedding failed (falling back to local)", "task_id", logger.TaskID(ctx),
+			"provider", string(cfg.Provider), "model", cfg.Model,
+			"duration_ms", time.Since(started).Milliseconds(), "error", err)
 		return localEmbedding(text), nil
 	}
 
+	log.Info("embedding request completed",
+		"task_id", logger.TaskID(ctx),
+		"provider", string(cfg.Provider),
+		"model", cfg.Model,
+		"input_len", len(text),
+		"dimensions", len(vec),
+		"duration_ms", time.Since(started).Milliseconds(),
+	)
 	return vec, nil
 }
 

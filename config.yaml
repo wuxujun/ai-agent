@@ -386,10 +386,13 @@ llm:
       model: "agent-writer-legacy"
       max_retries: 1
     embedding:
-      provider: "ollama"
+      # OpenAI-compatible endpoint; key via AI_AGENT_LLM_SCENES_EMBEDDING_API_KEY.
+      provider: "openai"
       model: "bge-m3"
-      # base_url: "http://127.0.0.1:11434/api/embed"
+      # local: provider "ollama", base_url "http://127.0.0.1:11434/api/embed"
       base_url: "https://embed.vuc.cc/v1/embeddings"
+      # Leave empty in this file; the key line must exist so the env override applies.
+      api_key: ""
 
     # Optional profiles. Uncomment entries directly under this scenes map.
   #   task_planner_economy:

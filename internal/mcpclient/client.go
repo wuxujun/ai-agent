@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/wuxujun/ai-agent/internal/logger"
 	"github.com/wuxujun/ai-agent/internal/policy"
 	"github.com/wuxujun/ai-agent/internal/sanitize"
 )
@@ -326,7 +327,9 @@ func (c *Client) request(ctx context.Context, method string, params any, target 
 	if params != nil {
 		payload["params"] = params
 	}
+	started := time.Now()
 	body, headers, err := c.send(ctx, payload, id)
+	logMCPRequest(ctx, c.name, method, params, started, len(body), err)
 	if err != nil {
 		return err
 	}
@@ -564,4 +567,29 @@ func remoteErrorText(value string) string {
 		return string(runes[:1000]) + "[truncated]"
 	}
 	return string(runes)
+}
+
+// logMCPRequest records one JSON-RPC round trip with its latency. Arguments
+// and results are never logged: they may carry user data or remote content.
+func logMCPRequest(ctx context.Context, server, method string, params any, started time.Time, responseBytes int, err error) {
+	mcpLog := logger.Component("mcpclient")
+	attrs := []any{
+		"task_id", logger.TaskID(ctx),
+		"server", server,
+		"method", method,
+		"duration_ms", time.Since(started).Milliseconds(),
+		"response_bytes", responseBytes,
+	}
+	if method == "tools/call" {
+		if p, ok := params.(map[string]any); ok {
+			if name, ok := p["name"].(string); ok {
+				attrs = append(attrs, "tool", name)
+			}
+		}
+	}
+	if err != nil {
+		mcpLog.WarnContext(ctx, "mcp request failed", append(attrs, "error", err)...)
+		return
+	}
+	mcpLog.InfoContext(ctx, "mcp request completed", attrs...)
 }

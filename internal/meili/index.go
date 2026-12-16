@@ -28,6 +28,8 @@ import (
 
 	"github.com/wuxujun/ai-agent/internal/policy"
 	"github.com/wuxujun/ai-agent/internal/types"
+
+	"github.com/wuxujun/ai-agent/internal/logger"
 )
 
 // ErrNotReady means the index could not be initialized yet; callers fall back.
@@ -475,12 +477,15 @@ func (x *Index) do(ctx context.Context, method, path string, body, out any) erro
 	if x.cfg.APIKey != "" {
 		req.Header.Set("Authorization", "Bearer "+x.cfg.APIKey)
 	}
+	started := time.Now()
 	resp, err := x.client.Do(req)
 	if err != nil {
+		logMeiliRequest(ctx, method, path, started, 0, 0, err)
 		return err
 	}
 	defer resp.Body.Close()
 	payload, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	logMeiliRequest(ctx, method, path, started, resp.StatusCode, len(payload), err)
 	if err != nil {
 		return err
 	}
@@ -513,4 +518,28 @@ func truncateBytes(s string, limit int) string {
 		cut--
 	}
 	return s[:cut]
+}
+
+// logMeiliRequest records one Meilisearch API call. The path names the index
+// and operation only; document bodies and filters are never logged.
+func logMeiliRequest(ctx context.Context, method, path string, started time.Time, status, bodyBytes int, err error) {
+	log := logger.Component("meili")
+	if i := strings.IndexByte(path, '?'); i >= 0 {
+		path = path[:i]
+	}
+	attrs := []any{
+		"task_id", logger.TaskID(ctx),
+		"method", method,
+		"path", path,
+		"duration_ms", time.Since(started).Milliseconds(),
+	}
+	if err != nil {
+		log.WarnContext(ctx, "meilisearch request failed", append(attrs, "error", err)...)
+		return
+	}
+	if status >= 300 {
+		log.WarnContext(ctx, "meilisearch request completed", append(attrs, "status", status, "body_bytes", bodyBytes)...)
+		return
+	}
+	log.DebugContext(ctx, "meilisearch request completed", append(attrs, "status", status, "body_bytes", bodyBytes)...)
 }

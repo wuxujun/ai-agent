@@ -369,10 +369,13 @@ llm:
       model: "agent-writer-legacy"
       max_retries: 1
     embedding:
-      provider: "ollama"
+      # OpenAI 兼容接口；密钥通过 AI_AGENT_LLM_SCENES_EMBEDDING_API_KEY 注入。
+      provider: "openai"
       model: "bge-m3"
-      # base_url: "http://127.0.0.1:11434/api/embed"
+      # local: provider "ollama", base_url "http://127.0.0.1:11434/api/embed"
       base_url: "https://embed.vuc.cc/v1/embeddings"
+      # 文件里留空；这一行必须保留，环境变量覆盖才会生效。
+      api_key: ""
 
     # 可选场景。需要时直接在当前 scenes 映射下取消注释。
   #   task_planner_economy:
