@@ -103,13 +103,13 @@ func (h *Handler) listTaskSummaries(c *gin.Context) {
 
 func (h *Handler) allowedTaskActions(task *types.Task) []string {
 	actions := make([]string, 0, 4)
-	if h.engine != nil && (task.Status == types.StatusCreated || task.Status == types.StatusPaused || h.engine.CanResumeTask(task)) {
+	if task.Mode != TaskModeAsk && h.engine != nil && (task.Status == types.StatusCreated || task.Status == types.StatusPaused || h.engine.CanResumeTask(task)) {
 		actions = append(actions, "run_all")
 	}
 	if task.Status == types.StatusRunning || task.Status == types.StatusAwaitingApproval || task.Status == types.StatusPaused {
 		actions = append(actions, "cancel")
 	}
-	if h.engine != nil && h.engine.AnswerPipeline != nil && types.IsTerminalTaskStatus(task.Status) && task.FinalAnswer != "" {
+	if task.Mode != TaskModeAsk && h.engine != nil && h.engine.AnswerPipeline != nil && types.IsTerminalTaskStatus(task.Status) && task.FinalAnswer != "" {
 		actions = append(actions, "re_audit")
 	}
 	if _, ok := h.store.(store.TaskDeletionStore); ok && task.Status != types.StatusRunning && task.Status != types.StatusAwaitingApproval {

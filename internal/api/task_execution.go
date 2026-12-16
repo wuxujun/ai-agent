@@ -52,6 +52,9 @@ func (h *Handler) runTaskStep(c *gin.Context) {
 		c.Error(err)
 		return
 	}
+	if rejectAskTaskExecution(c, task) {
+		return
+	}
 
 	if h.ownedSQLiteStep != nil {
 		handedOff = h.runOwnedSQLiteStep(c, ctx, cancel, task)
@@ -189,6 +192,9 @@ func (h *Handler) runAll(c *gin.Context) {
 		return
 	}
 
+	if rejectAskTaskExecution(c, task) {
+		return
+	}
 	resumingMultiAgent := h.engine.CanResumeTask(task)
 	if types.IsTerminalTaskStatus(task.Status) && !resumingMultiAgent {
 		c.JSON(http.StatusOK, task)
