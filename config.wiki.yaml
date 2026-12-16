@@ -69,7 +69,7 @@ api:
   # The legacy api_key above remains the "default" administrator principal.
   tenants:
     project_a:
-      # api_key: "XKT#2026"
+      # api_key: "" # inject through the deployment's secret management
       admin: false
       workspace_root: "./workspace/demo"
   #     # Empty or omitted preserves access to all configured Teams. Non-admin

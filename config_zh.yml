@@ -67,7 +67,7 @@ api:
   # 上面的旧版 api_key 仍作为“default”管理员身份。
   tenants:
     project_a:
-      # api_key: "XKT#2026"
+      # api_key: "" # 通过部署环境的密钥管理注入，不要写入本文件
       admin: false
       workspace_root: "./workspace/demo"
       # 留空或省略时可使用全部已配置 Team；非管理员租户配置后只能使用列表内 Team。
