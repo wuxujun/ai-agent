@@ -118,9 +118,16 @@ func unwrapValidator(tool tools.Tool) (Validator, bool) {
 
 // ActiveSkill is reconstructed from successful tool traces, never LLM text.
 // Resource reads do not change the active skill. A later load switches skills.
+// An in-flight task resolves the skill's current SKILL.md on disk so body and
+// allowed-tools always come from the same version.
 func ActiveSkill(task *types.Task) (skills.Skill, bool, error) {
+	s, _, active, err := activeSkillWithBody(task)
+	return s, active, err
+}
+
+func activeSkillWithBody(task *types.Task) (skills.Skill, string, bool, error) {
 	if task == nil {
-		return skills.Skill{}, false, nil
+		return skills.Skill{}, "", false, nil
 	}
 	for i := len(task.Trace) - 1; i >= 0; i-- {
 		tr := task.Trace[i]
@@ -129,16 +136,17 @@ func ActiveSkill(task *types.Task) (skills.Skill, bool, error) {
 		}
 		name := strings.TrimPrefix(tr.Query, "use_skill:")
 		if SkillRegistry == nil {
-			return skills.Skill{}, true, fmt.Errorf("active skill registry unavailable")
+			return skills.Skill{}, "", true, fmt.Errorf("active skill registry unavailable")
 		}
-		s, ok := SkillRegistry.Get(name)
-		if !ok {
-			return skills.Skill{}, true, fmt.Errorf("active skill is unavailable")
+		s, body, _, err := SkillRegistry.LoadSkill(name)
+		if err != nil {
+			return skills.Skill{}, "", true, fmt.Errorf("active skill is unavailable: %w", err)
 		}
-		return s, true, nil
+		return s, body, true, nil
 	}
-	return skills.Skill{}, false, nil
+	return skills.Skill{}, "", false, nil
 }
+
 func validateSkillActions(d *PlanDecision, task *types.Task) error {
 	s, active, err := ActiveSkill(task)
 	for _, ac := range d.Actions {
@@ -147,9 +155,6 @@ func validateSkillActions(d *PlanDecision, task *types.Task) error {
 				return fmt.Errorf("load skill instructions in a separate decision before choosing subsequent actions")
 			}
 		}
-	}
-	if active && err == nil {
-		_, _, err = SkillRegistry.Body(s.Name)
 	}
 	for _, ac := range d.Actions {
 		if ac.Action == "none" || ac.Action == "use_skill" {
@@ -162,16 +167,18 @@ func validateSkillActions(d *PlanDecision, task *types.Task) error {
 		if !active || s.AllowedTools == nil {
 			continue
 		}
-		allowed := false
-		for _, name := range s.AllowedTools {
-			if name == ac.Action {
-				allowed = true
-				break
-			}
-		}
-		if !allowed {
+		if !skillAllowsAction(s, ac.Action) {
 			return fmt.Errorf("action %q is not allowed by active skill %q; select an allowed action", ac.Action, s.Name)
 		}
 	}
 	return nil
+}
+
+func skillAllowsAction(s skills.Skill, action string) bool {
+	for _, name := range s.AllowedTools {
+		if name == action {
+			return true
+		}
+	}
+	return false
 }

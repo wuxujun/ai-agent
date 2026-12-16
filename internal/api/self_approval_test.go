@@ -37,7 +37,7 @@ func installSelfApprovalIdentity(t *testing.T, enabled bool) {
 		c.API.APIKey = ""
 		c.API.Auth = config.APIAuthConfig{Mode: "introspection", Introspection: cfg}
 		c.API.Tenants = map[string]config.APITenantConfig{
-			"project_a": {ApprovalDisallowSelf: enabled},
+			"project_a": {ApprovalDisallowSelf: enabled, WorkspaceRoot: "./testdata"},
 			"project_b": {Admin: true},
 		}
 	}))

@@ -242,12 +242,14 @@ func TestSQLiteOwnedPreparedAbortReloadsAndConsumesOnce(t *testing.T) {
 
 func TestSQLiteOwnedPreparedRenewsWhileWaiting(t *testing.T) {
 	engine, st, task, options := sqliteOwnedFixture(t)
-	options.TTL = 600 * time.Millisecond
+	// The sleep must outlast one TTL so only renewal keeps the lease alive,
+	// but the TTL needs headroom for slow renewals under -race on shared CI.
+	options.TTL = 2 * time.Second
 	scope, err := engine.PrepareOwnedSQLiteExecution(t.Context(), st, task, options)
 	if err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(900 * time.Millisecond)
+	time.Sleep(3 * time.Second)
 	if err := st.CheckExecutionAdmission(scope.Context(), task); err != nil {
 		_ = scope.Abort(err)
 		t.Fatal("prepared owner expired", err)

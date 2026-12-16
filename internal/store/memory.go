@@ -18,16 +18,18 @@ import (
 
 // MemoryStore implements Store in-memory for testing or ephemeral executions.
 type MemoryStore struct {
-	memoryIndexGate memoryIndexGate
-	mu              sync.RWMutex
-	tasks           map[string]*types.Task
-	traceTimes      map[string][]time.Time
-	sessions        map[string]*types.Session
-	memories        map[string]*types.Memory
-	leases          map[string]memoryLease
-	approvals       map[string]*types.DurableApproval
-	indexing        map[string]bool // Tracks tasks currently undergoing async indexing
-	tenantUsage     map[string]types.TenantLLMUsage
+	memoryIndexGate      memoryIndexGate
+	mu                   sync.RWMutex
+	tasks                map[string]*types.Task
+	traceTimes           map[string][]time.Time
+	sessions             map[string]*types.Session
+	memories             map[string]*types.Memory
+	leases               map[string]memoryLease
+	approvals            map[string]*types.DurableApproval
+	indexing             map[string]bool // Tracks tasks currently undergoing async indexing
+	tenantUsage          map[string]types.TenantLLMUsage
+	promptInitialization map[string]PromptInitialization
+	promptInitLeases     map[string]memoryLease
 }
 
 type memoryLease struct {
@@ -38,14 +40,16 @@ type memoryLease struct {
 // NewMemoryStore initializes a new MemoryStore.
 func NewMemoryStore() *MemoryStore {
 	return &MemoryStore{
-		tasks:       make(map[string]*types.Task),
-		traceTimes:  make(map[string][]time.Time),
-		sessions:    make(map[string]*types.Session),
-		memories:    make(map[string]*types.Memory),
-		leases:      make(map[string]memoryLease),
-		approvals:   make(map[string]*types.DurableApproval),
-		indexing:    make(map[string]bool),
-		tenantUsage: make(map[string]types.TenantLLMUsage),
+		tasks:                make(map[string]*types.Task),
+		traceTimes:           make(map[string][]time.Time),
+		sessions:             make(map[string]*types.Session),
+		memories:             make(map[string]*types.Memory),
+		leases:               make(map[string]memoryLease),
+		approvals:            make(map[string]*types.DurableApproval),
+		indexing:             make(map[string]bool),
+		tenantUsage:          make(map[string]types.TenantLLMUsage),
+		promptInitialization: make(map[string]PromptInitialization),
+		promptInitLeases:     make(map[string]memoryLease),
 	}
 }
 

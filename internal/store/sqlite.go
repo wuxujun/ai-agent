@@ -68,7 +68,7 @@ func NewSQLiteStore(dsn string) (*SQLiteStore, error) {
 }
 
 func (s *SQLiteStore) init() error {
-	schema := `
+	schema := promptInitializationSchema + `
 CREATE TABLE IF NOT EXISTS sessions (
 	id TEXT PRIMARY KEY,
 	tenant_id TEXT NOT NULL,

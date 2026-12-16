@@ -31,13 +31,39 @@ X-API-Key: {{apiKey}}
 # switch a tenant copy to system/local content. Missing copies of fixed-version
 # prompts cannot be created automatically; they must already exist at that version.
 # Response: {"status":"ok","tenant_id":"...","existing":2,"created":0,"processed":2}
-# Failures may include partial processed/created/existing counts; retry is safe
-# within this server process. The Langfuse API provides no cross-server create lock.
+# Failures may include partial processed/created/existing counts. When the app
+# instances share a Store, initialization for a tenant and project is serialized.
 POST {{baseUrl}}/api/tenant/prompt/init
 X-API-Key: {{apiKey}}
 Content-Type: application/json
 
 {}
+
+### Tenant Prompt management status
+# Uses the authenticated tenant and the current Langfuse project.
+GET {{baseUrl}}/api/tenant/prompt/status
+X-API-Key: {{apiKey}}
+
+### List tenant Team Prompts
+# Run tenant Prompt initialization first. Filter by team or name with team and q.
+GET {{baseUrl}}/api/tenant/prompts?team=wiki&page=1&limit=10
+X-API-Key: {{apiKey}}
+
+### Read a historical tenant Prompt version
+# Omit version to read the latest version.
+GET {{baseUrl}}/api/tenant/prompts/detail?name=teams%2Fwiki%2Fplanner&version=1
+X-API-Key: {{apiKey}}
+
+### Save a tenant Prompt body as a new version
+# Use the latest version returned by the detail API as base_version.
+# For chat Prompts send an array of message-body strings in order, omitting placeholders.
+# Returns 201 on creation, 200 for an identical body, or 409 for a stale base_version.
+# The current production label stays on its existing version.
+PATCH {{baseUrl}}/api/tenant/prompts/detail?name=teams%2Fwiki%2Fplanner
+X-API-Key: {{apiKey}}
+Content-Type: application/json
+
+{"base_version": 1, "prompt": "Updated prompt body"}
 
 ### Console login using an existing UA_TOKEN cookie
 # Requires api.console.token_cookie_name: UA_TOKEN (default empty disables Cookie login).

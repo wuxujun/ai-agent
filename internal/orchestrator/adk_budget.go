@@ -8,10 +8,13 @@ import (
 	"github.com/wuxujun/ai-agent/internal/config"
 	llmcore "github.com/wuxujun/ai-agent/internal/llm"
 	"github.com/wuxujun/ai-agent/internal/types"
-	"google.golang.org/adk/model"
+	"google.golang.org/adk/v2/model"
 )
 
+// budgetedADKModel embeds the delegate so methods added to model.LLM in
+// newer ADK versions (e.g. Capabilities) are forwarded unchanged.
 type budgetedADKModel struct {
+	model.LLM
 	delegate model.LLM
 }
 

@@ -2,20 +2,31 @@ name: CI
 
 on:
   push:
+    branches: [main]
   pull_request:
   workflow_call:
+  workflow_dispatch:
+  schedule:
+    # Nightly full run. Cron is UTC: 10:00 UTC = 02:00 PST (03:00 PDT).
+    - cron: "0 10 * * *"
 
 permissions:
   contents: read
 
+concurrency:
+  # Cancel superseded runs on the same PR/branch (bots push often).
+  # Scheduled and main runs are never cancelled.
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  test:
+  lint:
+    name: Format and static analysis
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
           ref: ${{ github.sha }}
       - uses: actions/setup-go@v5
         with:
@@ -30,10 +41,48 @@ jobs:
           fi
       - name: Static analysis
         run: go vet ./...
+      - name: Build server
+        run: go build -o /tmp/server ./cmd/server
+
+  unit:
+    name: Unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
       - name: Unit tests
         run: go test ./...
+
+  race:
+    name: Race tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
       - name: Race tests
-        run: go test -race ./cmd/llm-eval ./cmd/harness-refine ./internal/...
+        run: go test -race -count=1 ./cmd/llm-eval ./cmd/harness-refine ./internal/...
+
+  config-and-secrets:
+    name: Compose validation and secret scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.sha }}
       - name: Compose validation
         env:
           OPENAI_API_KEY: test-openai-key
@@ -109,6 +158,7 @@ jobs:
       - name: Scan reachable vulnerabilities
         shell: bash
         run: |
+          set -o pipefail
           mkdir -p artifacts/security
           date -u +%FT%TZ | tee artifacts/security/scanned-at.txt
           go version | tee artifacts/security/go-version.txt
@@ -156,7 +206,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
           ref: ${{ github.sha }}
       - uses: actions/setup-go@v5
         with:
@@ -170,3 +219,19 @@ jobs:
           go test -race -v -count=1 -timeout=3m -p=1
           ./internal/...
           -run '^(TestExternal|TestApprovalBusAcrossRedisClients$)'
+
+  nightly-race-all:
+    name: Nightly race (all packages, repeated)
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Race tests, repeated to surface flaky concurrency
+        run: go test -race -count=3 -timeout=30m ./...

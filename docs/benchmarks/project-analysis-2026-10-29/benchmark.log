@@ -1,0 +1,60 @@
+goos: darwin
+goarch: arm64
+pkg: github.com/wuxujun/ai-agent/internal/store
+cpu: Apple M4 Max
+BenchmarkTaskReadCapacity/sqlite/traces_10000/full-16    	      50	  19579958 ns/op	  28291840 db-wal-bytes	  12257170 fixture-json-bytes	  20285208 p95-ns	        50.00 samples	38327609 B/op	  319103 allocs/op
+BenchmarkTaskReadCapacity/sqlite/traces_10000/full-16    	      50	  19868541 ns/op	  28291840 db-wal-bytes	  12257170 fixture-json-bytes	  20611041 p95-ns	        50.00 samples	38327357 B/op	  319103 allocs/op
+BenchmarkTaskReadCapacity/sqlite/traces_10000/full-16    	      50	  19639973 ns/op	  28291840 db-wal-bytes	  12257170 fixture-json-bytes	  20582792 p95-ns	        50.00 samples	38327282 B/op	  319103 allocs/op
+BenchmarkTaskReadCapacity/sqlite/traces_10000/stream_snapshot-16         	      50	   4114462 ns/op	  28291840 db-wal-bytes	  12257170 fixture-json-bytes	   4844333 p95-ns	        50.00 samples	    1921 B/op	      50 allocs/op
+BenchmarkTaskReadCapacity/sqlite/traces_10000/stream_snapshot-16         	      50	   4093550 ns/op	  28291840 db-wal-bytes	  12257170 fixture-json-bytes	   4436000 p95-ns	        50.00 samples	    1920 B/op	      50 allocs/op
+BenchmarkTaskReadCapacity/sqlite/traces_10000/stream_snapshot-16         	      50	   3989524 ns/op	  28291840 db-wal-bytes	  12257170 fixture-json-bytes	   4157125 p95-ns	        50.00 samples	    1920 B/op	      50 allocs/op
+BenchmarkTaskReadCapacity/sqlite/traces_10000/metadata-16                	      50	     29401 ns/op	  28291840 db-wal-bytes	  12257170 fixture-json-bytes	     32292 p95-ns	        50.00 samples	    4368 B/op	     119 allocs/op
+BenchmarkTaskReadCapacity/sqlite/traces_10000/metadata-16                	      50	     29418 ns/op	  28291840 db-wal-bytes	  12257170 fixture-json-bytes	     35417 p95-ns	        50.00 samples	    4370 B/op	     119 allocs/op
+BenchmarkTaskReadCapacity/sqlite/traces_10000/metadata-16                	      50	     29063 ns/op	  28291840 db-wal-bytes	  12257170 fixture-json-bytes	     32666 p95-ns	        50.00 samples	    4368 B/op	     119 allocs/op
+BenchmarkTaskReadCapacity/sqlite/traces_10000/trace_first_100-16         	      50	    237119 ns/op	  28291840 db-wal-bytes	  12257170 fixture-json-bytes	    271625 p95-ns	        50.00 samples	  339589 B/op	    3630 allocs/op
+BenchmarkTaskReadCapacity/sqlite/traces_10000/trace_first_100-16         	      50	    231192 ns/op	  28291840 db-wal-bytes	  12257170 fixture-json-bytes	    255250 p95-ns	        50.00 samples	  339584 B/op	    3630 allocs/op
+BenchmarkTaskReadCapacity/sqlite/traces_10000/trace_first_100-16         	      50	    227314 ns/op	  28291840 db-wal-bytes	  12257170 fixture-json-bytes	    257166 p95-ns	        50.00 samples	  339584 B/op	    3630 allocs/op
+BenchmarkTaskReadCapacity/sqlite/traces_10000/trace_tail_100-16          	      50	    231472 ns/op	  28291840 db-wal-bytes	  12257170 fixture-json-bytes	    250583 p95-ns	        50.00 samples	  341201 B/op	    3931 allocs/op
+BenchmarkTaskReadCapacity/sqlite/traces_10000/trace_tail_100-16          	      50	    229186 ns/op	  28291840 db-wal-bytes	  12257170 fixture-json-bytes	    256958 p95-ns	        50.00 samples	  341201 B/op	    3931 allocs/op
+BenchmarkTaskReadCapacity/sqlite/traces_10000/trace_tail_100-16          	      50	    233908 ns/op	  28291840 db-wal-bytes	  12257170 fixture-json-bytes	    251583 p95-ns	        50.00 samples	  341200 B/op	    3931 allocs/op
+BenchmarkTaskConcurrentCapacity/sqlite/traces_10000/readers_16-16        	      50	 114192771 ns/op	  28291840 db-wal-bytes	  97973338 pool-wait-ns/op	       842.0 pool-waits	 318625708 read-p95-ns	       800.0 reads	       148.9 total-ops/s	 215615709 write-p95-ns	        50.00 writes	15646647 B/op	  269117 allocs/op
+BenchmarkTaskConcurrentCapacity/sqlite/traces_10000/readers_16-16        	      50	 114409211 ns/op	  28291840 db-wal-bytes	 101306240 pool-wait-ns/op	       848.0 pool-waits	 320435875 read-p95-ns	       800.0 reads	       148.6 total-ops/s	 229010125 write-p95-ns	        50.00 writes	15643768 B/op	  269107 allocs/op
+BenchmarkTaskConcurrentCapacity/sqlite/traces_10000/readers_16-16        	      50	 115424278 ns/op	  28291840 db-wal-bytes	  97078877 pool-wait-ns/op	       846.0 pool-waits	 315673500 read-p95-ns	       800.0 reads	       147.3 total-ops/s	 275895500 write-p95-ns	        50.00 writes	15644540 B/op	  269109 allocs/op
+BenchmarkTaskAppendProgress/sqlite/traces_1000/full-16                   	      50	   3901550 ns/op	   4191791 p95-ns	        50.00 samples	 1595083 B/op	   25798 allocs/op
+BenchmarkTaskAppendProgress/sqlite/traces_1000/full-16                   	      50	   4073208 ns/op	   5675458 p95-ns	        50.00 samples	 1595059 B/op	   25797 allocs/op
+BenchmarkTaskAppendProgress/sqlite/traces_1000/full-16                   	      50	   3919068 ns/op	   4242167 p95-ns	        50.00 samples	 1595101 B/op	   25798 allocs/op
+BenchmarkTaskAppendProgress/sqlite/traces_1000/progress-16               	      50	    225716 ns/op	    284250 p95-ns	        50.00 samples	   42644 B/op	     225 allocs/op
+BenchmarkTaskAppendProgress/sqlite/traces_1000/progress-16               	      50	    223633 ns/op	    264250 p95-ns	        50.00 samples	   42694 B/op	     225 allocs/op
+BenchmarkTaskAppendProgress/sqlite/traces_1000/progress-16               	      50	    219943 ns/op	    252875 p95-ns	        50.00 samples	   42685 B/op	     225 allocs/op
+BenchmarkTaskAppendProgress/sqlite/traces_10000/full-16                  	      50	  47466715 ns/op	  49207625 p95-ns	        50.00 samples	15639926 B/op	  268819 allocs/op
+BenchmarkTaskAppendProgress/sqlite/traces_10000/full-16                  	      50	  47654518 ns/op	  49213250 p95-ns	        50.00 samples	15639751 B/op	  268817 allocs/op
+BenchmarkTaskAppendProgress/sqlite/traces_10000/full-16                  	      50	  47544557 ns/op	  49273792 p95-ns	        50.00 samples	15639852 B/op	  268819 allocs/op
+BenchmarkTaskAppendProgress/sqlite/traces_10000/progress-16              	      50	    481874 ns/op	    508000 p95-ns	        50.00 samples	   76888 B/op	     586 allocs/op
+BenchmarkTaskAppendProgress/sqlite/traces_10000/progress-16              	      50	    485559 ns/op	    499750 p95-ns	        50.00 samples	   76880 B/op	     585 allocs/op
+BenchmarkTaskAppendProgress/sqlite/traces_10000/progress-16              	      50	    487535 ns/op	    486875 p95-ns	        50.00 samples	   76940 B/op	     586 allocs/op
+PASS
+ok  	github.com/wuxujun/ai-agent/internal/store	31.806s
+goos: darwin
+goarch: arm64
+pkg: github.com/wuxujun/ai-agent/internal/api
+cpu: Apple M4 Max
+BenchmarkEventBusFanoutCapacity/subscribers_1/full_false-16         	      50	        85.84 ns/op	         1.000 subscribers	       0 B/op	       0 allocs/op
+BenchmarkEventBusFanoutCapacity/subscribers_1/full_false-16         	      50	        88.32 ns/op	         1.000 subscribers	       0 B/op	       0 allocs/op
+BenchmarkEventBusFanoutCapacity/subscribers_1/full_false-16         	      50	        62.50 ns/op	         1.000 subscribers	       0 B/op	       0 allocs/op
+BenchmarkEventBusFanoutCapacity/subscribers_1/full_true-16          	      50	        35.00 ns/op	         1.000 subscribers	       0 B/op	       0 allocs/op
+BenchmarkEventBusFanoutCapacity/subscribers_1/full_true-16          	      50	        36.68 ns/op	         1.000 subscribers	       0 B/op	       0 allocs/op
+BenchmarkEventBusFanoutCapacity/subscribers_1/full_true-16          	      50	        33.34 ns/op	         1.000 subscribers	       0 B/op	       0 allocs/op
+BenchmarkEventBusFanoutCapacity/subscribers_100/full_false-16       	      50	      3214 ns/op	       100.0 subscribers	       0 B/op	       0 allocs/op
+BenchmarkEventBusFanoutCapacity/subscribers_100/full_false-16       	      50	      3322 ns/op	       100.0 subscribers	       0 B/op	       0 allocs/op
+BenchmarkEventBusFanoutCapacity/subscribers_100/full_false-16       	      50	      3320 ns/op	       100.0 subscribers	       0 B/op	       0 allocs/op
+BenchmarkEventBusFanoutCapacity/subscribers_100/full_true-16        	      50	       492.5 ns/op	       100.0 subscribers	       0 B/op	       0 allocs/op
+BenchmarkEventBusFanoutCapacity/subscribers_100/full_true-16        	      50	       495.8 ns/op	       100.0 subscribers	       0 B/op	       0 allocs/op
+BenchmarkEventBusFanoutCapacity/subscribers_100/full_true-16        	      50	       496.7 ns/op	       100.0 subscribers	       0 B/op	       0 allocs/op
+BenchmarkEventBusFanoutCapacity/subscribers_1000/full_false-16      	      50	     28767 ns/op	      1000 subscribers	       0 B/op	       0 allocs/op
+BenchmarkEventBusFanoutCapacity/subscribers_1000/full_false-16      	      50	     28093 ns/op	      1000 subscribers	       0 B/op	       0 allocs/op
+BenchmarkEventBusFanoutCapacity/subscribers_1000/full_false-16      	      50	     25932 ns/op	      1000 subscribers	       0 B/op	       0 allocs/op
+BenchmarkEventBusFanoutCapacity/subscribers_1000/full_true-16       	      50	      3171 ns/op	      1000 subscribers	       0 B/op	       0 allocs/op
+BenchmarkEventBusFanoutCapacity/subscribers_1000/full_true-16       	      50	      3068 ns/op	      1000 subscribers	       0 B/op	       0 allocs/op
+BenchmarkEventBusFanoutCapacity/subscribers_1000/full_true-16       	      50	      3060 ns/op	      1000 subscribers	       0 B/op	       0 allocs/op
+PASS
+ok  	github.com/wuxujun/ai-agent/internal/api	1.022s

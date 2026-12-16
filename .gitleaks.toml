@@ -12,4 +12,6 @@ regexes = [
   '''^test-master-key$''',
   '''^test-openai-key$''',
   '''^test-gemini-key$''',
+  # Fake key used by internal/mcpclient/client_test.go redaction tests.
+  '''^sk-123456789012345678901234$''',
 ]

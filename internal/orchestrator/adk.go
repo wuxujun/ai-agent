@@ -17,14 +17,14 @@ import (
 	"github.com/wuxujun/ai-agent/internal/tools"
 	"github.com/wuxujun/ai-agent/internal/types"
 	"go.opentelemetry.io/otel/codes"
-	"google.golang.org/adk/agent"
-	"google.golang.org/adk/agent/llmagent"
-	"google.golang.org/adk/model"
-	"google.golang.org/adk/model/gemini"
-	"google.golang.org/adk/runner"
-	"google.golang.org/adk/session"
-	"google.golang.org/adk/tool"
-	"google.golang.org/adk/tool/functiontool"
+	"google.golang.org/adk/v2/agent"
+	"google.golang.org/adk/v2/agent/llmagent"
+	"google.golang.org/adk/v2/model"
+	"google.golang.org/adk/v2/model/gemini"
+	"google.golang.org/adk/v2/runner"
+	"google.golang.org/adk/v2/session"
+	"google.golang.org/adk/v2/tool"
+	"google.golang.org/adk/v2/tool/functiontool"
 	"google.golang.org/genai"
 )
 
@@ -80,7 +80,7 @@ type RAGSearchResult struct {
 	Evidence    []types.Evidence `json:"evidence"`
 }
 
-func findFilesHandler(ctx tool.Context, args FindFilesArgs) (FindFilesResult, error) {
+func findFilesHandler(ctx agent.Context, args FindFilesArgs) (FindFilesResult, error) {
 	log.Debug("find_files called", "task_id", logger.TaskID(ctx), "pattern", args.Pattern)
 	workspace, _ := ctx.Value(workspaceKey).(string)
 	if workspace == "" {
@@ -97,7 +97,7 @@ func findFilesHandler(ctx tool.Context, args FindFilesArgs) (FindFilesResult, er
 	return FindFilesResult{Files: files}, nil
 }
 
-func searchTextHandler(ctx tool.Context, args SearchTextArgs) (SearchTextResult, error) {
+func searchTextHandler(ctx agent.Context, args SearchTextArgs) (SearchTextResult, error) {
 	log.Debug("search_text called", "task_id", logger.TaskID(ctx), "query", args.Query, "glob", args.Glob)
 	workspace, _ := ctx.Value(workspaceKey).(string)
 	if workspace == "" {
@@ -114,7 +114,7 @@ func searchTextHandler(ctx tool.Context, args SearchTextArgs) (SearchTextResult,
 	return SearchTextResult{Evidence: evidence}, nil
 }
 
-func readFileHandler(ctx tool.Context, args ReadFileArgs) (ReadFileResult, error) {
+func readFileHandler(ctx agent.Context, args ReadFileArgs) (ReadFileResult, error) {
 	log.Debug("read_file called", "task_id", logger.TaskID(ctx), "path", args.Path)
 	workspace, _ := ctx.Value(workspaceKey).(string)
 	if workspace == "" {
@@ -131,7 +131,7 @@ func readFileHandler(ctx tool.Context, args ReadFileArgs) (ReadFileResult, error
 	return ReadFileResult{Content: content}, nil
 }
 
-func ragSearchHandler(ctx tool.Context, args RAGSearchArgs) (RAGSearchResult, error) {
+func ragSearchHandler(ctx agent.Context, args RAGSearchArgs) (RAGSearchResult, error) {
 	task, _ := ctx.Value(taskKey).(*types.Task)
 	if task == nil {
 		return RAGSearchResult{}, fmt.Errorf("task not found in context")
@@ -364,7 +364,7 @@ func (e *Engine) compileAdkRunner(ctx context.Context) (*runner.Runner, error) {
 			return nil, fmt.Errorf("failed to create gemini model: %w", err)
 		}
 	}
-	llmModel = budgetedADKModel{delegate: llmModel}
+	llmModel = budgetedADKModel{LLM: llmModel, delegate: llmModel}
 
 	// Create tools
 	findFilesTool, err := functiontool.New(functiontool.Config{
@@ -406,7 +406,7 @@ func (e *Engine) compileAdkRunner(ctx context.Context) (*runner.Runner, error) {
 	// Interceptor callbacks to update trace and step count
 	var toolStartTime sync.Map
 
-	beforeToolCallback := func(toolCtx tool.Context, t tool.Tool, args map[string]any) (map[string]any, error) {
+	beforeToolCallback := func(toolCtx agent.Context, t tool.Tool, args map[string]any) (map[string]any, error) {
 		task, _ := toolCtx.Value(taskKey).(*types.Task)
 		if task == nil {
 			return nil, fmt.Errorf("task not found in context")
@@ -430,7 +430,7 @@ func (e *Engine) compileAdkRunner(ctx context.Context) (*runner.Runner, error) {
 		return nil, nil
 	}
 
-	afterToolCallback := func(toolCtx tool.Context, t tool.Tool, args, result map[string]any, err error) (map[string]any, error) {
+	afterToolCallback := func(toolCtx agent.Context, t tool.Tool, args, result map[string]any, err error) (map[string]any, error) {
 		task, _ := toolCtx.Value(taskKey).(*types.Task)
 		if task == nil {
 			return nil, fmt.Errorf("task not found in context")
@@ -601,7 +601,7 @@ func buildADKMCPTools() ([]tool.Tool, error) {
 			Description:         registeredTool.Description(),
 			InputSchema:         &inputSchema,
 			RequireConfirmation: registeredTool.RiskLevel() == types.RiskLevelHigh,
-		}, func(toolCtx tool.Context, args map[string]any) (map[string]any, error) {
+		}, func(toolCtx agent.Context, args map[string]any) (map[string]any, error) {
 			task, _ := toolCtx.Value(taskKey).(*types.Task)
 			if task == nil {
 				return nil, fmt.Errorf("task not found in context")

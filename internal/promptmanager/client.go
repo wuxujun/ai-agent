@@ -213,7 +213,7 @@ func (pm *PromptManager) GetStrict(ctx context.Context, name string, selector Se
 // ResolveStrict returns remote resolution metadata and never accepts fallback
 // content, including fallback entries written into the shared cache.
 func (pm *PromptManager) ResolveStrict(ctx context.Context, name string, selector Selector) (ResolvedPrompt, error) {
-	cfg := config.Get().Langfuse
+	cfg := promptConfig(ctx)
 	if !cfg.Enabled {
 		recordPromptResolutionError(ctx, name, selector, "disabled")
 		return ResolvedPrompt{}, fmt.Errorf("Langfuse prompt management is disabled")
@@ -231,7 +231,7 @@ func (pm *PromptManager) ResolveStrict(ctx context.Context, name string, selecto
 	pm.mu.RLock()
 	cached, exists := pm.cache[cacheKey]
 	pm.mu.RUnlock()
-	if exists && cached.resolved.Source == "langfuse" && cached.resolved.Version > 0 && time.Now().Before(cached.expiredAt) {
+	if !hasManagementConfig(ctx) && exists && cached.resolved.Source == "langfuse" && cached.resolved.Version > 0 && time.Now().Before(cached.expiredAt) {
 		resolved := cloneResolvedPrompt(cached.resolved)
 		recordPromptResolution(ctx, resolved, "strict_cache_hit")
 		return resolved, nil

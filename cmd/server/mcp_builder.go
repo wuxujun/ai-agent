@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/wuxujun/ai-agent/internal/config"
@@ -34,6 +35,34 @@ func (r *mcpRuntime) Close() error {
 	return r.manager.Close(ctx)
 }
 
+type mcpConfigWarning struct {
+	server  string
+	message string
+}
+
+const (
+	mcpWarnSharedTenants    = "MCP server is shared by all tenants; set allowed_tenants to restrict access"
+	mcpWarnReadOnlyNoEffect = "MCP read_only has no effect unless risk_level is \"low\""
+)
+
+// mcpConfigWarnings reports risky but valid MCP settings without changing
+// runtime behavior. Disabled servers are ignored.
+func mcpConfigWarnings(servers []config.MCPServerConfig) []mcpConfigWarning {
+	var warnings []mcpConfigWarning
+	for _, server := range servers {
+		if server.Disabled {
+			continue
+		}
+		if len(server.AllowedTenants) == 0 {
+			warnings = append(warnings, mcpConfigWarning{server.Name, mcpWarnSharedTenants})
+		}
+		if server.ReadOnly && !strings.EqualFold(strings.TrimSpace(server.RiskLevel), "low") {
+			warnings = append(warnings, mcpConfigWarning{server.Name, mcpWarnReadOnlyNoEffect})
+		}
+	}
+	return warnings
+}
+
 func registerMCPTools(ctx context.Context, servers []config.MCPServerConfig, registry *tools.Registry) (mcpManagerCloser, tools.MCPRegistrationSummary, error) {
 	return tools.RegisterMCPTools(ctx, servers, registry)
 }
@@ -51,6 +80,9 @@ func buildMCPRuntimeWithRegistrar(ctx context.Context, cfg *config.Config, regis
 			return nil, errors.Join(initErr, fmt.Errorf("cleanup partially initialized MCP services: %w", closeErr))
 		}
 		return nil, initErr
+	}
+	for _, warning := range mcpConfigWarnings(cfg.MCP.Servers) {
+		slog.Warn("MCP server configuration warning", "server", warning.server, "warning", warning.message)
 	}
 	for serverName, failure := range summary.Failures {
 		slog.Warn("optional MCP service unavailable", "server", serverName, "error", failure)

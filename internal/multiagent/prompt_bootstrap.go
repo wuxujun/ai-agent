@@ -16,6 +16,17 @@ type PromptBootstrapSummary struct {
 	Created  int
 }
 
+type TeamPromptBinding struct {
+	Team     string                 `json:"team"`
+	Role     string                 `json:"role"`
+	Selector promptmanager.Selector `json:"selector"`
+}
+
+type TeamPromptDefinition struct {
+	Seed     promptmanager.Seed
+	Bindings []TeamPromptBinding
+}
+
 // Serialize tenant bootstrap writes within this process. Waiting respects
 // cancellation and the API's bootstrap timeout.
 var tenantPromptBootstrapGate = make(chan struct{}, 1)
@@ -81,6 +92,20 @@ func LoadTeamsConfigStrict() (*TeamsConfig, error) {
 // TeamPromptSeeds returns every explicitly named team prompt in deterministic
 // order. Inline-only prompts stay local until prompt_name is configured.
 func TeamPromptSeeds(cfg *TeamsConfig) ([]promptmanager.Seed, error) {
+	definitions, err := TeamPromptDefinitions(cfg)
+	if err != nil {
+		return nil, err
+	}
+	seeds := make([]promptmanager.Seed, 0, len(definitions))
+	for _, definition := range definitions {
+		seeds = append(seeds, definition.Seed)
+	}
+	return seeds, nil
+}
+
+// TeamPromptDefinitions uses the same named prompts and selectors for
+// initialization and the management catalog.
+func TeamPromptDefinitions(cfg *TeamsConfig) ([]TeamPromptDefinition, error) {
 	if cfg == nil {
 		return nil, fmt.Errorf("teams config is nil")
 	}
@@ -90,7 +115,7 @@ func TeamPromptSeeds(cfg *TeamsConfig) ([]promptmanager.Seed, error) {
 	}
 	sort.Strings(teamNames)
 
-	byName := make(map[string]promptmanager.Seed)
+	byName := make(map[string]TeamPromptDefinition)
 	for _, teamName := range teamNames {
 		team := cfg.Teams[teamName]
 		roles := []struct {
@@ -105,12 +130,12 @@ func TeamPromptSeeds(cfg *TeamsConfig) ([]promptmanager.Seed, error) {
 			{name: "writer", config: team.Writer},
 		}
 		for _, role := range roles {
-			if err := addPromptSeed(byName, teamName+"/"+role.name, role.config); err != nil {
+			if err := addPromptSeed(byName, teamName, role.name, role.config); err != nil {
 				return nil, err
 			}
 		}
 		if strings.TrimSpace(team.Verifier.DraftPromptName) != "" {
-			if err := addPromptSeed(byName, teamName+"/verifier-draft", draftAgentConfig(team.Verifier)); err != nil {
+			if err := addPromptSeed(byName, teamName, "verifier-draft", draftAgentConfig(team.Verifier)); err != nil {
 				return nil, err
 			}
 		}
@@ -121,14 +146,14 @@ func TeamPromptSeeds(cfg *TeamsConfig) ([]promptmanager.Seed, error) {
 		names = append(names, name)
 	}
 	sort.Strings(names)
-	seeds := make([]promptmanager.Seed, 0, len(names))
+	definitions := make([]TeamPromptDefinition, 0, len(names))
 	for _, name := range names {
-		seeds = append(seeds, byName[name])
+		definitions = append(definitions, byName[name])
 	}
-	return seeds, nil
+	return definitions, nil
 }
 
-func addPromptSeed(byName map[string]promptmanager.Seed, location string, agent AgentConfig) error {
+func addPromptSeed(byName map[string]TeamPromptDefinition, team, role string, agent AgentConfig) error {
 	name := strings.TrimSpace(agent.PromptName)
 	if name == "" {
 		name = strings.TrimSpace(agent.LangfusePrompt)
@@ -136,6 +161,7 @@ func addPromptSeed(byName map[string]promptmanager.Seed, location string, agent 
 	if name == "" {
 		return nil
 	}
+	location := team + "/" + role
 	selector, err := agentPromptSelector(agent).Normalize()
 	if err != nil {
 		return fmt.Errorf("team prompt %s: %w", location, err)
@@ -143,21 +169,21 @@ func addPromptSeed(byName map[string]promptmanager.Seed, location string, agent 
 	candidate := promptmanager.Seed{
 		Name: name, Content: strings.TrimSpace(agent.SystemPrompt), Selector: selector,
 	}
-	existing, ok := byName[name]
-	if !ok {
-		byName[name] = candidate
-		return nil
+	definition := byName[name]
+	if definition.Seed.Name == "" {
+		definition.Seed = candidate
 	}
-	if existing.Selector != candidate.Selector {
+	if definition.Seed.Selector != candidate.Selector {
 		return fmt.Errorf("Langfuse prompt %q uses conflicting selectors at %s", name, location)
 	}
 	switch {
-	case existing.Content == "":
-		existing.Content = candidate.Content
-		byName[name] = existing
-	case candidate.Content != "" && existing.Content != candidate.Content:
+	case definition.Seed.Content == "":
+		definition.Seed.Content = candidate.Content
+	case candidate.Content != "" && definition.Seed.Content != candidate.Content:
 		return fmt.Errorf("Langfuse prompt %q uses conflicting local content at %s", name, location)
 	}
+	definition.Bindings = append(definition.Bindings, TeamPromptBinding{Team: team, Role: role, Selector: selector})
+	byName[name] = definition
 	return nil
 }
 

@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/wuxujun/ai-agent/internal/config"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
@@ -50,7 +49,7 @@ func (pm *PromptManager) EnsureTextPrompt(ctx context.Context, seed Seed) (Resol
 	pm.ensureMu.Lock()
 	defer pm.ensureMu.Unlock()
 
-	cfg := config.Get().Langfuse
+	cfg := promptConfig(ctx)
 	if !cfg.Enabled {
 		return ResolvedPrompt{}, false, fmt.Errorf("Langfuse prompt management is disabled")
 	}

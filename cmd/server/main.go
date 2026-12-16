@@ -199,6 +199,9 @@ func run() error {
 		return err
 	}
 	defer st.Close()
+	if err := configureMemoryIndex(context.Background(), cfg, st); err != nil {
+		return err
+	}
 	tools.RegisterRetrievalTools(tools.RetrievalDependencies{
 		SearchRAG:    memory.SearchThirdPartyRAG,
 		GetEmbedding: memory.GetEmbedding,

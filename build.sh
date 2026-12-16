@@ -11,6 +11,19 @@ DEFAULT_PLATFORMS=(
   "windows/amd64"
 )
 PLATFORMS=()
+UNVERSIONED=false
+ASSETS=(
+  config.yaml
+  teams.yaml
+  docs/release-install-zh.md
+  deploy/systemd/ai-agent.env.example
+  deploy/systemd/config.single-node.example.yaml
+  deploy/security/config.production.example.yaml
+)
+SKILLS=(
+  skills/code-review/SKILL.md
+  skills/local-rag-file-search/SKILL.md
+)
 
 usage() {
   cat <<'USAGE'
@@ -23,6 +36,7 @@ usage() {
   -p, --platform <平台>  指定构建平台，可重复传入
   -v, --version <版本>   指定版本（默认读取 VERSION 环境变量，否则为 1.0.0）
   -o, --output <目录>    指定输出目录（默认 dist，可已存在；目标版本包不得已存在）
+  --unversioned          包名省略版本号，供保留稳定资产名称的发布流程使用
   -h, --help             显示帮助
 
 示例:
@@ -72,6 +86,7 @@ while [[ $# -gt 0 ]]; do
     --platform=*) add_platforms "${1#*=}"; shift ;;
     --version=*) VERSION="${1#*=}"; shift ;;
     --output=*) BUILD_DIR="${1#*=}"; shift ;;
+    --unversioned) UNVERSIONED=true; shift ;;
     -h|--help) usage; exit 0 ;;
     -*) fail "未知选项: $1（使用 --help 查看用法）" ;;
     *) add_platforms "$1"; shift ;;
@@ -91,17 +106,28 @@ fi
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
+package_name() {
+  local platform="$1" prefix="ai-agent"
+  if [[ "$UNVERSIONED" == false ]]; then
+    prefix="${prefix}-${VERSION}"
+  fi
+  printf '%s-%s-%s' "$prefix" "${platform%/*}" "${platform#*/}"
+}
+
 if [[ -e "$BUILD_DIR" || -L "$BUILD_DIR" ]]; then
   [[ -d "$BUILD_DIR" ]] || fail "输出路径 ${BUILD_DIR} 不是目录"
 fi
 # 在开始构建前检查所有目标，避免覆盖版本包或产生部分平台的构建结果。
 for PLATFORM in "${PLATFORMS[@]}"; do
-  PACKAGE_NAME="ai-agent-${VERSION}-${PLATFORM%/*}-${PLATFORM#*/}"
+  PACKAGE_NAME="$(package_name "$PLATFORM")"
   ARCHIVE_EXT="tar.gz"
   if [[ "$PLATFORM" == windows/* ]]; then
     ARCHIVE_EXT="zip"
   fi
-  for PACKAGE_PATH in "${BUILD_DIR}/${PACKAGE_NAME}" "${BUILD_DIR}/${PACKAGE_NAME}.${ARCHIVE_EXT}"; do
+  for PACKAGE_PATH in "${BUILD_DIR}/${PACKAGE_NAME}" \
+    "${BUILD_DIR}/${PACKAGE_NAME}.${ARCHIVE_EXT}" \
+    "${BUILD_DIR}/${PACKAGE_NAME}.${ARCHIVE_EXT}.sha256" \
+    "${BUILD_DIR}/.${PACKAGE_NAME}.partial.${ARCHIVE_EXT}"; do
     [[ ! -e "$PACKAGE_PATH" && ! -L "$PACKAGE_PATH" ]] || fail "版本包 ${PACKAGE_PATH} 已存在，请确认内容后手动移除或改名，或指定其他版本或输出目录"
   done
 done
@@ -118,37 +144,89 @@ for PLATFORM in "${PLATFORMS[@]}"; do
     command -v tar >/dev/null 2>&1 || fail "打包需要 tar 命令"
   fi
 done
-[[ -f config.yaml && -f teams.yaml && -d skills ]] || fail "缺少 config.yaml、teams.yaml 或 skills 目录"
+for ASSET in "${ASSETS[@]}" "${SKILLS[@]}" deploy/systemd/ai-agent.service; do
+  [[ -f "$ASSET" && ! -L "$ASSET" ]] || fail "缺少发布文件或文件是符号链接: $ASSET"
+done
+if command -v sha256sum >/dev/null; then
+  HASH_COMMAND=(sha256sum)
+elif command -v shasum >/dev/null; then
+  HASH_COMMAND=(shasum -a 256)
+else
+  fail "需要 sha256sum 或 shasum"
+fi
+
+GIT_COMMIT=unknown
+GIT_DIRTY=null
+if command -v git >/dev/null && [[ -e .git ]]; then
+  GIT_COMMIT="$(git rev-parse --verify HEAD)"
+  GIT_STATUS="$(git status --porcelain --untracked-files=normal)"
+  GIT_DIRTY=false
+  if [[ -n "$GIT_STATUS" ]]; then
+    GIT_DIRTY=true
+  fi
+fi
+GO_VERSION="$(go env GOVERSION)"
+[[ "$GO_VERSION" =~ ^[a-zA-Z0-9._+-]+$ ]] || fail "无法记录 Go 版本: $GO_VERSION"
+REPOSITORY="${GITHUB_REPOSITORY:-}"
+RUN_ID="${GITHUB_RUN_ID:-}"
+[[ -z "$REPOSITORY" || "$REPOSITORY" =~ ^[a-zA-Z0-9._-]+/[a-zA-Z0-9._-]+$ ]] || fail "GITHUB_REPOSITORY 格式无效"
+[[ -z "$RUN_ID" || "$RUN_ID" =~ ^[0-9]+$ ]] || fail "GITHUB_RUN_ID 格式无效"
 
 mkdir -p -- "$BUILD_DIR"
 for PLATFORM in "${PLATFORMS[@]}"; do
   TARGET_OS=${PLATFORM%/*}
   TARGET_ARCH=${PLATFORM#*/}
-  PACKAGE_NAME="ai-agent-${VERSION}-${TARGET_OS}-${TARGET_ARCH}"
+  PACKAGE_NAME="$(package_name "$PLATFORM")"
   TARGET_DIR="${BUILD_DIR}/${PACKAGE_NAME}"
   EXEC_NAME="server"
+  ARCHIVE_EXT="tar.gz"
   if [[ "$TARGET_OS" == windows ]]; then
     EXEC_NAME="server.exe"
+    ARCHIVE_EXT="zip"
   fi
 
   echo "--> 正在构建: GOOS=${TARGET_OS} GOARCH=${TARGET_ARCH}..."
   # 独占创建版本目录，避免并发构建写入同一个版本包。
   mkdir -- "$TARGET_DIR" || fail "无法创建版本包目录 ${TARGET_DIR}，请检查是否已有同版本构建或目录权限"
-  CGO_ENABLED=0 GOOS="$TARGET_OS" GOARCH="$TARGET_ARCH" go build \
+  CGO_ENABLED=0 GOOS="$TARGET_OS" GOARCH="$TARGET_ARCH" go build -mod=readonly -trimpath \
     -ldflags="-s -w -X github.com/wuxujun/ai-agent/internal/buildinfo.Version=${VERSION}" \
     -o "${TARGET_DIR}/${EXEC_NAME}" \
     ./cmd/server
 
-  cp config.yaml teams.yaml "$TARGET_DIR/"
-  cp -r skills "$TARGET_DIR/"
+  # 仅打包明确列出的文件，避免混入本机 Skill、密钥和运行状态。
+  cp -- "${ASSETS[@]}" "$TARGET_DIR/"
+  for SKILL in "${SKILLS[@]}"; do
+    mkdir -p -- "$TARGET_DIR/${SKILL%/*}"
+    cp -- "$SKILL" "$TARGET_DIR/$SKILL"
+  done
+  if [[ "$TARGET_OS" == linux ]]; then
+    cp deploy/systemd/ai-agent.service "$TARGET_DIR/"
+  fi
   mkdir -p "${TARGET_DIR}/data" "${TARGET_DIR}/logs" "${TARGET_DIR}/workspace"
 
+  cat > "$TARGET_DIR/build-provenance.json" <<EOF
+{
+  "version": "$VERSION",
+  "commit": "$GIT_COMMIT",
+  "git_dirty": $GIT_DIRTY,
+  "go_version": "$GO_VERSION",
+  "platform": "$PLATFORM",
+  "repository": "$REPOSITORY",
+  "run_id": "$RUN_ID"
+}
+EOF
+
+  ARCHIVE="${PACKAGE_NAME}.${ARCHIVE_EXT}"
+  PARTIAL_ARCHIVE=".${PACKAGE_NAME}.partial.${ARCHIVE_EXT}"
   if [[ "$TARGET_OS" == windows ]]; then
-    (cd "$BUILD_DIR" && zip -r "${PACKAGE_NAME}.zip" "$PACKAGE_NAME")
+    (cd "$BUILD_DIR" && zip -q -X -r "$PARTIAL_ARCHIVE" "$PACKAGE_NAME")
   else
-    (cd "$BUILD_DIR" && tar -czvf "${PACKAGE_NAME}.tar.gz" "$PACKAGE_NAME")
+    (cd "$BUILD_DIR" && COPYFILE_DISABLE=1 tar -czf "$PARTIAL_ARCHIVE" "$PACKAGE_NAME")
   fi
-  echo "✅ 打包完成: ${TARGET_DIR}"
+  DIGEST="$("${HASH_COMMAND[@]}" < "$BUILD_DIR/$PARTIAL_ARCHIVE")"
+  printf '%s  %s\n' "${DIGEST%% *}" "$ARCHIVE" > "$BUILD_DIR/$ARCHIVE.sha256"
+  mv -- "$BUILD_DIR/$PARTIAL_ARCHIVE" "$BUILD_DIR/$ARCHIVE"
+  echo "打包完成: $BUILD_DIR/$ARCHIVE"
 done
 
 echo "=== 所选 ${#PLATFORMS[@]} 个平台构建完成！输出文件位于 ${BUILD_DIR}/ 目录 ==="

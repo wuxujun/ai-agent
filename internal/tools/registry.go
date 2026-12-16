@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"encoding/json"
 	"sort"
 	"sync"
 	"time"
@@ -18,6 +19,9 @@ type ToolResult struct {
 	// Observation. Middleware may truncate display text, but coordinators still
 	// need complete identifiers to schedule bounded read-only follow-ups.
 	FollowupURIs []string
+	// Structured carries an MCP tool's structuredContent verbatim. It is never
+	// shown to planners; callers that understand the outputSchema decode it.
+	Structured json.RawMessage
 }
 
 type Tool interface {

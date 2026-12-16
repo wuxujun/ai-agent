@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/cookiejar"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -102,8 +101,8 @@ func New(config Config) (*Client, error) {
 		return nil, fmt.Errorf("mcp server %q endpoint rejected by policy: %w", config.Name, err)
 	}
 	client := policy.ConfiguredHTTPClient(timeout, config.AllowPrivateNetwork)
-	jar, _ := cookiejar.New(nil)
-	client.Jar = jar
+	// No cookie jar: one client is shared by all tenants/tasks, so server-set
+	// cookies must never leak between callers.
 	return newWithHTTPClient(config, client), nil
 }
 
@@ -196,7 +195,31 @@ func (c *Client) ListTools(ctx context.Context) ([]Tool, error) {
 	return nil, errors.New("tools/list exceeded 100 pages")
 }
 
+// ErrSessionExpired is returned when the server rejects the session (HTTP 404
+// with a session header set). Calls are transparently retried once.
+var ErrSessionExpired = errors.New("mcp session expired")
+
+func (c *Client) resetSession() {
+	c.initializeMu.Lock()
+	c.initialized = false
+	c.initializeMu.Unlock()
+	c.headersMu.Lock()
+	c.sessionHeaders = make(map[string]string)
+	c.headersMu.Unlock()
+}
+
 func (c *Client) CallTool(ctx context.Context, name string, arguments map[string]any) (*CallResult, error) {
+	result, err := c.callTool(ctx, name, arguments)
+	if errors.Is(err, ErrSessionExpired) {
+		c.resetSession()
+		result, err = c.callTool(ctx, name, arguments)
+	}
+	return result, err
+}
+
+const maxBinaryContentBytes = 4 << 10
+
+func (c *Client) callTool(ctx context.Context, name string, arguments map[string]any) (*CallResult, error) {
 	if err := c.Initialize(ctx); err != nil {
 		return nil, err
 	}
@@ -227,7 +250,12 @@ func (c *Client) CallTool(ctx context.Context, name string, arguments map[string
 			continue
 		}
 		if len(item.Data) > 0 {
-			parts = append(parts, string(item.Data))
+			// Never inline base64 image/audio payloads into the LLM context.
+			if item.Type == "image" || item.Type == "audio" || len(item.Data) > maxBinaryContentBytes {
+				parts = append(parts, fmt.Sprintf("[%s content omitted: %d bytes]", item.Type, len(item.Data)))
+			} else {
+				parts = append(parts, string(item.Data))
+			}
 			continue
 		}
 		// Preserve embedded resources, resource links, audio and future content
@@ -298,7 +326,7 @@ func (c *Client) request(ctx context.Context, method string, params any, target 
 	if params != nil {
 		payload["params"] = params
 	}
-	body, headers, err := c.send(ctx, payload)
+	body, headers, err := c.send(ctx, payload, id)
 	if err != nil {
 		return err
 	}
@@ -336,14 +364,18 @@ func (c *Client) notify(ctx context.Context, method string, params any) error {
 	if params != nil {
 		payload["params"] = params
 	}
-	_, headers, err := c.send(ctx, payload)
+	_, headers, err := c.send(ctx, payload, 0)
 	if err == nil {
 		c.captureSessionHeaders(headers)
 	}
 	return err
 }
 
-func (c *Client) send(ctx context.Context, payload any) ([]byte, http.Header, error) {
+// send posts one JSON-RPC message. For text/event-stream responses it stops
+// reading as soon as the event carrying expectedID arrives, so a server that
+// keeps the stream open (progress notifications, keep-alives) no longer
+// blocks the call until the HTTP timeout. expectedID 0 means "no response".
+func (c *Client) send(ctx context.Context, payload any, expectedID int64) ([]byte, http.Header, error) {
 	encoded, err := json.Marshal(payload)
 	if err != nil {
 		return nil, nil, err
@@ -361,14 +393,74 @@ func (c *Client) send(ctx context.Context, payload any) ([]byte, http.Header, er
 		return nil, nil, err
 	}
 	defer resp.Body.Close()
+	if expectedID > 0 && resp.StatusCode >= 200 && resp.StatusCode < 300 &&
+		strings.HasPrefix(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream") {
+		event, streamErr := readSSEResponse(io.LimitReader(resp.Body, 8<<20), expectedID)
+		return event, resp.Header, streamErr
+	}
 	body, readErr := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if readErr != nil {
 		return nil, resp.Header, readErr
+	}
+	if resp.StatusCode == http.StatusNotFound && c.hasSession() {
+		return nil, resp.Header, ErrSessionExpired
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, resp.Header, fmt.Errorf("POST returned status %d: %s", resp.StatusCode, remoteErrorText(strings.TrimSpace(string(body))))
 	}
 	return body, resp.Header, nil
+}
+
+// readSSEResponse returns the data of the first SSE event whose JSON-RPC id
+// matches expectedID. Other events (notifications, server requests) are skipped.
+func readSSEResponse(body io.Reader, expectedID int64) ([]byte, error) {
+	scanner := bufio.NewScanner(body)
+	scanner.Buffer(make([]byte, 1024), 8<<20)
+	var data []string
+	flush := func() []byte {
+		if len(data) == 0 {
+			return nil
+		}
+		joined := strings.Join(data, "\n")
+		data = nil
+		var probe struct {
+			ID json.RawMessage `json:"id"`
+		}
+		if json.Unmarshal([]byte(joined), &probe) == nil && rpcIDMatches(probe.ID, expectedID) {
+			return []byte(joined)
+		}
+		return nil
+	}
+	for scanner.Scan() {
+		line := strings.TrimSuffix(scanner.Text(), "\r")
+		if line == "" {
+			if event := flush(); event != nil {
+				return event, nil
+			}
+			continue
+		}
+		if value, ok := strings.CutPrefix(line, "data:"); ok {
+			data = append(data, strings.TrimPrefix(value, " "))
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, err
+	}
+	if event := flush(); event != nil {
+		return event, nil
+	}
+	return nil, errors.New("response contained no valid JSON-RPC object")
+}
+
+func (c *Client) hasSession() bool {
+	c.headersMu.RLock()
+	defer c.headersMu.RUnlock()
+	for _, name := range sessionHeaderNames {
+		if c.sessionHeaders[name] != "" {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *Client) headers() map[string]string {
@@ -429,7 +521,7 @@ func decodeRPCBody(body []byte, expectedID int64, target *rpcResponse) error {
 			continue
 		}
 		if strings.HasPrefix(line, "data:") {
-			currentData = append(currentData, strings.TrimSpace(strings.TrimPrefix(line, "data:")))
+			currentData = append(currentData, strings.TrimPrefix(strings.TrimPrefix(line, "data:"), " "))
 		}
 	}
 	if err := scanner.Err(); err != nil {
