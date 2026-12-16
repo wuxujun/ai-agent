@@ -18,6 +18,7 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/wuxujun/ai-agent/internal/config"
+	"github.com/wuxujun/ai-agent/internal/logger"
 	"github.com/wuxujun/ai-agent/internal/policy"
 )
 
@@ -101,6 +102,7 @@ func (v *jwtVerifier) verify(ctx context.Context, rawToken string) (string, erro
 		return v.keyFor(ctx, token)
 	}, options...)
 	if err != nil || token == nil || !token.Valid {
+		logJWTRejected(ctx, v.config, rawToken, err)
 		return "", errors.New("JWT validation failed")
 	}
 	tenantID, ok := claims[strings.TrimSpace(v.config.TenantClaim)].(string)
@@ -300,4 +302,51 @@ func rsaPublicKey(encodedModulus, encodedExponent string) (*rsa.PublicKey, error
 		return nil, errors.New("RSA signing key must be at least 2048 bits")
 	}
 	return &rsa.PublicKey{N: modulus, E: exponent}, nil
+}
+
+// logJWTRejected explains why a bearer JWT was rejected. The caller still
+// returns a generic error to the client; only non-secret header and claim
+// fields (alg, kid, iss, aud, exp) are logged, never the token or signature.
+func logJWTRejected(ctx context.Context, cfg config.APIJWTConfig, rawToken string, err error) {
+	reason := "invalid"
+	switch {
+	case err == nil:
+	case errors.Is(err, jwt.ErrTokenMalformed):
+		reason = "malformed"
+	case errors.Is(err, jwt.ErrTokenExpired):
+		reason = "expired"
+	case errors.Is(err, jwt.ErrTokenNotValidYet), errors.Is(err, jwt.ErrTokenUsedBeforeIssued):
+		reason = "not_valid_yet"
+	case errors.Is(err, jwt.ErrTokenInvalidIssuer):
+		reason = "issuer_mismatch"
+	case errors.Is(err, jwt.ErrTokenInvalidAudience):
+		reason = "audience_mismatch"
+	case errors.Is(err, jwt.ErrTokenRequiredClaimMissing):
+		reason = "required_claim_missing"
+	case errors.Is(err, jwt.ErrTokenSignatureInvalid):
+		reason = "signature_invalid"
+	case errors.Is(err, jwt.ErrTokenUnverifiable):
+		reason = "unverifiable" // key lookup, JWKS fetch or algorithm problem
+	}
+	attrs := []any{
+		"task_id", logger.TaskID(ctx),
+		"reason", reason,
+		"expected_issuer", strings.TrimSpace(cfg.Issuer),
+		"expected_audience", strings.TrimSpace(cfg.Audience),
+		"allowed_algorithms", cfg.AllowedAlgorithms,
+	}
+	claims := jwt.MapClaims{}
+	if parsed, _, parseErr := jwt.NewParser().ParseUnverified(rawToken, claims); parseErr == nil {
+		kid, _ := parsed.Header["kid"].(string)
+		attrs = append(attrs, "alg", parsed.Method.Alg(), "kid", kid, "iss", claims["iss"], "aud", claims["aud"])
+		if exp, expErr := claims.GetExpirationTime(); expErr == nil && exp != nil {
+			attrs = append(attrs, "exp", exp.UTC().Format(time.RFC3339))
+		}
+		_, hasTenant := claims[strings.TrimSpace(cfg.TenantClaim)]
+		attrs = append(attrs, "tenant_claim", cfg.TenantClaim, "has_tenant_claim", hasTenant)
+	}
+	if err != nil {
+		attrs = append(attrs, "error", err)
+	}
+	log.Warn("jwt rejected", attrs...)
 }

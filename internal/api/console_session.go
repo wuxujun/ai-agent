@@ -224,11 +224,13 @@ func randomConsoleToken() (string, error) {
 	return base64.RawURLEncoding.EncodeToString(bytes), nil
 }
 
+func consoleCookieSecure(c *gin.Context) bool {
+	// Local development over HTTP only; everything else gets a Secure cookie.
+	return !(c.Request.TLS == nil && consoleLoopbackAddress(c.Request.Host) && consoleLoopbackAddress(c.Request.RemoteAddr))
+}
+
 func setConsoleCookie(c *gin.Context, value string, maxAge int) {
-	secure := true
-	if c.Request.TLS == nil && consoleLoopbackAddress(c.Request.Host) && consoleLoopbackAddress(c.Request.RemoteAddr) {
-		secure = false // Local development over HTTP only.
-	}
+	secure := consoleCookieSecure(c)
 	http.SetCookie(c.Writer, &http.Cookie{
 		Name: consoleCookieName, Value: value, Path: "/", MaxAge: maxAge,
 		Secure: secure, HttpOnly: true, SameSite: http.SameSiteStrictMode,
@@ -279,6 +281,11 @@ func createConsoleSession(c *gin.Context) {
 	}
 	identity, requireKnownTenant, err := verifyBearerCredential(c.Request.Context(), cfg, authMode, token)
 	if err != nil || (requireKnownTenant && !knownConsoleTenant(cfg, identity.TenantID)) {
+		reason := "bearer_verification_failed"
+		if err == nil {
+			reason = "unknown_tenant"
+		}
+		logConsoleSessionRejected(c, "create", reason, authMode, identity.TenantID, err)
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid credential"})
 		return
 	}
@@ -301,6 +308,7 @@ func createConsoleSession(c *gin.Context) {
 	}
 	cookie, err := encryptConsoleSession(session)
 	if err != nil {
+		logConsoleSessionRejected(c, "create", "session_key_unavailable", authMode, identity.TenantID, err)
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "console session is not configured"})
 		return
 	}
@@ -309,6 +317,8 @@ func createConsoleSession(c *gin.Context) {
 		return
 	}
 	setConsoleCookie(c, cookie, int(consoleSessionLifetime.Seconds()))
+	log.Info("console session created", "tenant_id", identity.TenantID, "host", c.Request.Host,
+		"tls", c.Request.TLS != nil, "cookie_secure", consoleCookieSecure(c))
 	c.JSON(http.StatusOK, gin.H{"tenant_id": identity.TenantID, "csrf_token": csrfToken, "expires_at": session.ExpiresAt})
 }
 
@@ -319,15 +329,25 @@ func knownConsoleTenant(cfg *config.Config, tenantID string) bool {
 
 func getConsoleSession(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
+	cfg := config.Get()
+	mode := strings.ToLower(strings.TrimSpace(cfg.API.Auth.Mode))
 	session, err := readConsoleSession(c)
 	if err != nil {
+		logConsoleSessionRejected(c, "get", consoleSessionReadReason(err), mode, "", nil)
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "console session is unavailable"})
 		return
 	}
-	cfg := config.Get()
-	mode := strings.ToLower(strings.TrimSpace(cfg.API.Auth.Mode))
 	identity, requireKnownTenant, err := verifyBearerCredential(c.Request.Context(), cfg, mode, session.Token)
 	if err != nil || identity.TenantID != session.TenantID || (requireKnownTenant && !knownConsoleTenant(cfg, identity.TenantID)) {
+		reason := "bearer_verification_failed"
+		switch {
+		case err != nil:
+		case identity.TenantID != session.TenantID:
+			reason = "tenant_changed"
+		default:
+			reason = "unknown_tenant"
+		}
+		logConsoleSessionRejected(c, "get", reason, mode, session.TenantID, err)
 		setConsoleCookie(c, "", -1)
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "console session has expired"})
 		return
@@ -381,4 +401,45 @@ func ConsoleSessionMiddleware() gin.HandlerFunc {
 
 func validConsoleCSRF(actual, expected string) bool {
 	return actual != "" && expected != "" && subtle.ConstantTimeCompare([]byte(actual), []byte(expected)) == 1
+}
+
+// consoleSessionReadReason maps readConsoleSession errors to stable log codes.
+func consoleSessionReadReason(err error) string {
+	switch err.Error() {
+	case "console session is missing":
+		return "cookie_missing"
+	case "console session key is unavailable", "previous console session key is invalid":
+		return "session_key_unavailable"
+	case "console session has been revoked":
+		return "revoked"
+	default:
+		return "cookie_invalid_or_expired"
+	}
+}
+
+// logConsoleSessionRejected explains a console 401/503 without logging the
+// bearer token or cookie value.
+func logConsoleSessionRejected(c *gin.Context, op, reason, authMode, tenantID string, err error) {
+	_, cookieErr := c.Cookie(consoleCookieName)
+	attrs := []any{
+		"op", op,
+		"reason", reason,
+		"auth_mode", authMode,
+		"tenant_id", tenantID,
+		"host", c.Request.Host,
+		"origin", c.GetHeader("Origin"),
+		"tls", c.Request.TLS != nil,
+		"forwarded_proto", c.GetHeader("X-Forwarded-Proto"),
+		"has_cookie", cookieErr == nil,
+		"cookie_secure", consoleCookieSecure(c),
+	}
+	if err != nil {
+		attrs = append(attrs, "error", err)
+	}
+	if reason == "cookie_missing" {
+		// Normal before login (the page probes the session), so keep it at Info.
+		log.Info("console session rejected", attrs...)
+		return
+	}
+	log.Warn("console session rejected", attrs...)
 }

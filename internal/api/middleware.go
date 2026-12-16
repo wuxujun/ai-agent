@@ -28,6 +28,8 @@ type Principal struct {
 	TenantID string
 	Admin    bool
 	ActorID  string
+	// ViaAPIKey is true when the request authenticated with X-API-Key.
+	ViaAPIKey bool
 }
 
 // testPrincipal is assigned only by test code; Gin mode never grants identity.
@@ -212,6 +214,7 @@ func AuthMiddleware() gin.HandlerFunc {
 		// introspection providers, even when external Bearer auth is enabled.
 		if xAPIKey != "" {
 			if principal, matched := matchStaticAPIKey(cfg, xAPIKey); matched {
+				principal.ViaAPIKey = true
 				setPrincipal(c, principal)
 				c.Next()
 				return
