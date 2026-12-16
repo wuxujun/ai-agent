@@ -371,7 +371,8 @@ llm:
     embedding:
       provider: "ollama"
       model: "bge-m3"
-      base_url: "http://127.0.0.1:11434/api/embed"
+      # base_url: "http://127.0.0.1:11434/api/embed"
+      base_url: "https://embed.vuc.cc/v1/embeddings"
 
     # 可选场景。需要时直接在当前 scenes 映射下取消注释。
   #   task_planner_economy:

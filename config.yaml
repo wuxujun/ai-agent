@@ -388,7 +388,8 @@ llm:
     embedding:
       provider: "ollama"
       model: "bge-m3"
-      base_url: "http://127.0.0.1:11434/api/embed"
+      # base_url: "http://127.0.0.1:11434/api/embed"
+      base_url: "https://embed.vuc.cc/v1/embeddings"
 
     # Optional profiles. Uncomment entries directly under this scenes map.
   #   task_planner_economy:

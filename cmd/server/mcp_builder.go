@@ -82,7 +82,7 @@ func buildMCPRuntimeWithRegistrar(ctx context.Context, cfg *config.Config, regis
 		return nil, initErr
 	}
 	for _, warning := range mcpConfigWarnings(cfg.MCP.Servers) {
-		slog.Warn(warning.message, "server", warning.server)
+		slog.Warn("MCP server configuration warning", "server", warning.server, "warning", warning.message)
 	}
 	for serverName, failure := range summary.Failures {
 		slog.Warn("optional MCP service unavailable", "server", serverName, "error", failure)
