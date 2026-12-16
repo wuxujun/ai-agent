@@ -533,9 +533,10 @@ mcp:
       risk_level: "high"
       # rag_search is already reached through rag.search_url
       # (AI_AGENT_RAG_SEARCH_URL); registering it here would duplicate it.
-      include_tools: [wiki_search]
+      include_tools: [wiki_search, wiki_get_page]
       tool_overrides:
         wiki_search: {risk_level: "low", read_only: true}
+        wiki_get_page: {risk_level: "low", read_only: true}
       timeout_seconds: 30
   #     # Reads the credential from this environment variable. A bare token is
   #     # sent as Bearer; a value containing a scheme is preserved as-is.
@@ -757,4 +758,4 @@ ask:
     wiki: true       # local LLM Wiki
     history: true
     mcp:
-      - {tool: "mcp_xkt_wiki_search", label: "mcp:xkt:wiki", parser: "xkt_wiki", defaults: {top_k: 5}}
+      - {tool: "mcp_xkt_wiki_search", label: "mcp:xkt:wiki", parser: "xkt_wiki", defaults: {top_k: 5}, page_tool: "mcp_xkt_wiki_get_page"}

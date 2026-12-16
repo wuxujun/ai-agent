@@ -289,10 +289,10 @@ type fakeTool struct {
 	result   *tools.ToolResult
 }
 
-func (f *fakeTool) Name() string                 { return f.name }
-func (f *fakeTool) Description() string          { return "" }
-func (f *fakeTool) Parameters() map[string]any   { return nil }
-func (f *fakeTool) RiskLevel() types.RiskLevel   { return f.risk }
+func (f *fakeTool) Name() string               { return f.name }
+func (f *fakeTool) Description() string        { return "" }
+func (f *fakeTool) Parameters() map[string]any { return nil }
+func (f *fakeTool) RiskLevel() types.RiskLevel { return f.risk }
 func (f *fakeTool) Validate(p map[string]any) error {
 	for _, r := range f.required {
 		if _, ok := p[r]; !ok {

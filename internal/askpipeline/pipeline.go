@@ -26,16 +26,47 @@ type Request struct {
 	// Guard, when set, removes evidence flagged as prompt injection. It runs
 	// before any evidence is shown to the review or compose model.
 	Guard func(ctx context.Context, items []Evidence) ([]Evidence, types.TokenUsage, error)
+	// Expanders fetch fuller text for evidence when review reports gaps.
+	Expanders []Expander
+	// OnEvent, when set, receives progress events synchronously. It must not
+	// block for long; it is never given evidence bodies.
+	OnEvent func(Event)
+}
+
+// Event is a progress notification. Data never contains evidence text.
+type Event struct {
+	Type  string         `json:"type"`
+	Round int            `json:"round,omitempty"`
+	Data  map[string]any `json:"data,omitempty"`
+}
+
+const (
+	EventRefine   = "refine"
+	EventRetrieve = "retrieve"
+	EventExpand   = "expand"
+	EventReview   = "review"
+	EventCompose  = "compose"
+)
+
+// maxExpansions bounds full-text fetches per question.
+const maxExpansions = 2
+
+func (req Request) emit(e Event) {
+	if req.OnEvent != nil {
+		req.OnEvent(e)
+	}
 }
 
 type RoundReport struct {
-	Round         int            `json:"round"`
+	Round int `json:"round"`
+	// Expanded counts evidence items whose full text was fetched this round.
+	Expanded      int            `json:"expanded,omitempty"`
 	Queries       []string       `json:"queries"`
 	EvidenceCount map[string]int `json:"evidence_count"`
 	// IndexCount counts this round's history hits per Meilisearch index.
 	IndexCount  map[string]int `json:"index_count,omitempty"`
 	NewEvidence int            `json:"new_evidence"`
-	Review        *ReviewReport  `json:"review,omitempty"`
+	Review      *ReviewReport  `json:"review,omitempty"`
 }
 
 type ReviewReport struct {
@@ -54,7 +85,60 @@ type Result struct {
 	Usage        types.TokenUsage  `json:"usage"`
 	LLMCalls     int               `json:"llm_calls"`
 	Supported    bool              `json:"supported"`
+	Expansions   int               `json:"expansions"`
 }
+
+func clamp01(v float64) float64 {
+	if v < 0 {
+		return 0
+	}
+	if v > 1 {
+		return 1
+	}
+	return v
+}
+
+// expandEvidence fetches full text for up to limit of the highest-ranked,
+// not-yet-expanded items that an expander accepts. Expanded text is screened
+// by the prompt guard like any other retrieved content.
+func expandEvidence(ctx context.Context, req Request, pool *evidencePool, opts Options, limit int) int {
+	expanded := 0
+	for _, ev := range pool.top(opts) {
+		if expanded >= limit {
+			break
+		}
+		if ev.Expanded {
+			continue
+		}
+		for _, x := range req.Expanders {
+			if !x.CanExpand(ev) {
+				continue
+			}
+			callCtx, cancel := context.WithTimeout(ctx, opts.SourceTimeout)
+			text, err := x.Expand(callCtx, ev)
+			cancel()
+			if err != nil || strings.TrimSpace(text) == "" {
+				break
+			}
+			if req.Guard != nil {
+				probe := ev
+				probe.Snippet = text
+				kept, usage, guardErr := req.Guard(ctx, []Evidence{probe})
+				_ = usage
+				if guardErr != nil || len(kept) == 0 {
+					break
+				}
+			}
+			if pool.expand(ev.Label, text, maxExpandedBytes) {
+				expanded++
+			}
+			break
+		}
+	}
+	return expanded
+}
+
+const maxExpandedBytes = 8000
 
 // Run executes refine → retrieve → review (iterating on gaps) → compose.
 func Run(ctx context.Context, req Request) (*Result, error) {
@@ -102,6 +186,7 @@ func Run(ctx context.Context, req Request) (*Result, error) {
 			break
 		}
 		previous = append(previous, fresh...)
+		req.emit(Event{Type: EventRefine, Round: round, Data: map[string]any{"queries": fresh}})
 
 		// ② Retrieve (parallel)
 		found, counts, failed := retrieve(ctx, req.Sources, fresh, round, opts)
@@ -121,6 +206,14 @@ func Run(ctx context.Context, req Request) (*Result, error) {
 		}
 		added := pool.add(found)
 		report := RoundReport{Round: round, Queries: fresh, EvidenceCount: counts, IndexCount: indexCounts(found), NewEvidence: len(added)}
+		retrieveData := map[string]any{"evidence_count": counts, "new_evidence": len(added)}
+		if report.IndexCount != nil {
+			retrieveData["index_count"] = report.IndexCount
+		}
+		if len(failed) > 0 {
+			retrieveData["source_errors"] = failed
+		}
+		req.emit(Event{Type: EventRetrieve, Round: round, Data: retrieveData})
 		if round > 1 && len(added) == 0 {
 			res.Rounds = append(res.Rounds, report)
 			break
@@ -148,6 +241,28 @@ func Run(ctx context.Context, req Request) (*Result, error) {
 		pool.drop(review.Irrelevant)
 		lastReview = &review
 		report.Review = &ReviewReport{Sufficient: review.Sufficient, Coverage: review.Coverage, Missing: review.Missing}
+		req.emit(Event{Type: EventReview, Round: round, Data: map[string]any{"sufficient": review.Sufficient, "coverage": review.Coverage, "missing": review.Missing}})
+		if !(review.Sufficient && review.Coverage >= opts.MinCoverage) && res.Expansions < maxExpansions && len(req.Expanders) > 0 {
+			// Before searching again, read the full text of the strongest
+			// summary-only items; the gap is often inside a known document.
+			if n := expandEvidence(ctx, req, pool, opts, maxExpansions-res.Expansions); n > 0 {
+				res.Expansions += n
+				report.Expanded = n
+				req.emit(Event{Type: EventExpand, Round: round, Data: map[string]any{"expanded": n}})
+				var again reviewOutput
+				usage, err = req.LLM.CallJSON(ctx, SceneReview, reviewSystem, reviewPrompt(question, pool.top(opts)), reviewSchema, &again)
+				res.addUsage(usage)
+				if err == nil {
+					again.Missing = cleanList(again.Missing, 5, 120)
+					again.Coverage = clamp01(again.Coverage)
+					pool.drop(again.Irrelevant)
+					review = again
+					lastReview = &review
+					report.Review = &ReviewReport{Sufficient: review.Sufficient, Coverage: review.Coverage, Missing: review.Missing}
+					req.emit(Event{Type: EventReview, Round: round, Data: map[string]any{"sufficient": review.Sufficient, "coverage": review.Coverage, "missing": review.Missing, "after_expand": true}})
+				}
+			}
+		}
 		res.Rounds = append(res.Rounds, report)
 		if review.Sufficient && review.Coverage >= opts.MinCoverage {
 			res.Supported = true
@@ -179,6 +294,7 @@ func Run(ctx context.Context, req Request) (*Result, error) {
 		return res, fmt.Errorf("compose answer: %w", err)
 	}
 	finalize(res, composed, evidence, gaps)
+	req.emit(Event{Type: EventCompose, Data: map[string]any{"confidence": res.Confidence, "citations": len(res.Citations)}})
 	return res, nil
 }
 

@@ -1,0 +1,13 @@
+# 本地试运行配置。使用直连模型，凭据来自环境变量。
+api:
+  addr: "127.0.0.1:8088"
+  auth:
+    mode: api_key
+store:
+  type: sqlite
+  dsn: data/agent.db
+llm:
+  provider: openai-responses
+  readiness_mode: gateway
+telemetry:
+  enabled: false

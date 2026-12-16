@@ -10,9 +10,9 @@ import (
 // resume an approved action; other legacy cancellations stay recoverable.
 func TestLegacyAPICancellationIsNotApprovalRecoverable(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		task    types.Task
-		want    bool
+		name string
+		task types.Task
+		want bool
 	}{
 		{"api cancel", types.Task{Status: types.StatusFailed, ErrorCode: "task_canceled", ErrorMessage: "Task was canceled via API."}, false},
 		{"api cancel with context text", types.Task{Status: types.StatusFailed, ErrorCode: "task_canceled", ErrorMessage: "Task was canceled via API.", FinalAnswer: "context canceled"}, false},

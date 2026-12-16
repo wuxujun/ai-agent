@@ -5,8 +5,8 @@ import (
 	"errors"
 	"io"
 	"os"
-	"strings"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 

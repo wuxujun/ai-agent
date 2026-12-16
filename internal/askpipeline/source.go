@@ -26,6 +26,8 @@ type Evidence struct {
 	// index when it has a session_id, default index otherwise). Empty when the
 	// item is not a memory or Meilisearch is not the configured memory search.
 	Index string `json:"index,omitempty"`
+	// Expanded is true when the snippet was replaced by fuller text.
+	Expanded bool `json:"expanded,omitempty"`
 }
 
 // Query is one search request sent to a Source.
@@ -46,6 +48,15 @@ type Source interface {
 // sources receive only the first query of each round, which keeps local
 // retrieval tools within their per-task call limits.
 type multiQuery interface{ MultiQuery() bool }
+
+// Expander replaces a short snippet (e.g. a Wiki summary) with fuller text.
+// The pipeline calls it for a bounded number of items when review reports
+// gaps. Implementations must be read-only and tenant-scoped like sources.
+type Expander interface {
+	// CanExpand reports whether ev belongs to this expander.
+	CanExpand(ev Evidence) bool
+	Expand(ctx context.Context, ev Evidence) (string, error)
+}
 
 // LLM is the structured model call used by the three LLM steps.
 type LLM interface {

@@ -1,0 +1,68 @@
+name: 功能需求 / Feature
+description: 新功能或重构需求（由 pm 或人工填写）
+title: "[Feature] "
+labels: ["feature"]
+body:
+  - type: textarea
+    id: background
+    attributes:
+      label: 背景
+      description: 为什么需要这个改动？现状有什么问题？
+    validations:
+      required: true
+  - type: textarea
+    id: goal
+    attributes:
+      label: 目标
+      description: 改动完成后要达到什么效果。
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: 验收标准（可测试）
+      description: 每条都应能写成测试或可执行的验证命令。
+      placeholder: |
+        - [ ] POST /api/xxx 返回 200，响应包含 ...
+        - [ ] go test ./internal/xxx -run TestXxx 通过
+    validations:
+      required: true
+  - type: input
+    id: packages
+    attributes:
+      label: 涉及的包
+      placeholder: internal/orchestrator, internal/tools
+    validations:
+      required: true
+  - type: checkboxes
+    id: changes
+    attributes:
+      label: 配置与契约变化
+      options:
+        - label: 改动 config.yaml
+        - label: 改动 teams.yaml
+        - label: 改动 API 请求或响应（需同步更新 Sample/agent-api.http）
+        - label: 新增环境变量
+        - label: 涉及并发（orchestrator、审批、SSE、热重载、注册表、coordinator），需要 -race 测试
+  - type: checkboxes
+    id: risk
+    attributes:
+      label: 高风险领域（勾选任一项，pm 会打上 high-risk 标签，合并前需人工确认）
+      options:
+        - label: 认证（JWT / JWKS / introspection / X-API-Key）
+        - label: 审批流程或审批加密密钥
+        - label: internal/policy 或工作区边界
+        - label: 出站 URL 白名单或私有网络限制
+        - label: 租户隔离、Team 白名单、用量预算、Wiki 空间隔离
+  - type: dropdown
+    id: size
+    attributes:
+      label: 预估工作量
+      options: ["S", "M", "L"]
+    validations:
+      required: true
+  - type: textarea
+    id: deps
+    attributes:
+      label: 依赖与备注
+      description: 依赖的其他 Issue、设计记录（records/）等。

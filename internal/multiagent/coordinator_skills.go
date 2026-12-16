@@ -73,6 +73,7 @@ func prepareSkillContext(ctx context.Context, goal string) (context.Context, err
 	}
 	return context.WithValue(ctx, skillInstructionsKey{}, section), nil
 }
+
 const (
 	maxInjectedSkills     = 3
 	maxInjectedSkillBytes = 64 * 1024
@@ -160,6 +161,7 @@ func rejectSkillResearchSteps(plan *ResearchPlan) error {
 	}
 	return nil
 }
+
 // enforceSkillAllowlist mirrors the single-agent planner's allowed-tools
 // check for multi-agent plans. It is gated by skill.enforce_allowed_tools.
 func enforceSkillAllowlist(ctx context.Context, plan *ResearchPlan) error {

@@ -463,6 +463,9 @@ type AskSourceMCPConfig struct {
 	Parser string `mapstructure:"parser"`
 	// Label is the citation source label; defaults to "mcp:<tool>".
 	Label string `mapstructure:"label"`
+	// PageTool optionally names a read-only MCP tool that returns a full page
+	// for a result ID (e.g. "mcp_xkt_wiki_get_page" for parser xkt_wiki).
+	PageTool string `mapstructure:"page_tool"`
 }
 
 // AskConfig controls POST /api/ask. Read at request time (hot-reloadable).

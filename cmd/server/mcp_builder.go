@@ -41,7 +41,7 @@ type mcpConfigWarning struct {
 }
 
 const (
-	mcpWarnSharedTenants   = "MCP server is shared by all tenants; set allowed_tenants to restrict access"
+	mcpWarnSharedTenants    = "MCP server is shared by all tenants; set allowed_tenants to restrict access"
 	mcpWarnReadOnlyNoEffect = "MCP read_only has no effect unless risk_level is \"low\""
 )
 

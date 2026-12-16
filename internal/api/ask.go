@@ -38,6 +38,8 @@ type askRequest struct {
 	LLMCostBudgetUSD float64  `json:"llm_cost_budget_usd"`
 	MaxRounds        int      `json:"max_rounds"`
 	Sources          []string `json:"sources"`
+	// Stream returns text/event-stream progress events followed by the task.
+	Stream bool `json:"stream"`
 }
 
 // askResponse is the task JSON returned by /api/tasks, plus allowed_actions
@@ -56,6 +58,7 @@ type askResult struct {
 	Rounds       []askpipeline.RoundReport `json:"rounds"`
 	SourceErrors map[string]string         `json:"source_errors,omitempty"`
 	TokenUsage   types.TokenUsage          `json:"token_usage"`
+	Expansions   int                       `json:"expansions"`
 }
 
 // askHooks lets tests replace the model, tool registry, embedding and prompt
@@ -236,10 +239,28 @@ func (h *Handler) ask(c *gin.Context) {
 	if detector == nil {
 		detector = promptguard.NewLLMDetector(config.LLMScenePromptInjectionDetector)
 	}
-	result, runErr := askpipeline.Run(runCtx, askpipeline.Request{
+	pageTools := map[string]string{}
+	for _, m := range cfg.Ask.Sources.MCP {
+		label := strings.TrimSpace(m.Label)
+		if label == "" {
+			label = "mcp:" + m.Tool
+		}
+		if m.PageTool != "" && (len(req.Sources) == 0 || containsFold(req.Sources, "mcp")) {
+			pageTools[label] = m.PageTool
+		}
+	}
+	wikiActive := cfg.Ask.Sources.Wiki && (len(req.Sources) == 0 || containsFold(req.Sources, "wiki"))
+	pipelineReq := askpipeline.Request{
 		Question: req.Goal, Sources: sources, Options: opts, LLM: hooks.llm,
-		Guard: askpipeline.PromptGuard(detector, task),
-	})
+		Guard:     askpipeline.PromptGuard(detector, task),
+		Expanders: askpipeline.ExpandersFromConfig(wikiActive, pageTools, lookup),
+	}
+	var stream *askStream
+	if req.Stream {
+		stream = startAskStream(c, task.ID)
+		pipelineReq.OnEvent = stream.event
+	}
+	result, runErr := askpipeline.Run(runCtx, pipelineReq)
 	recordAskTask(task, result, runErr)
 	saveCtx, saveCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	saveErr := h.store.SaveFullTask(saveCtx, task)
@@ -248,6 +269,10 @@ func (h *Handler) ask(c *gin.Context) {
 		log.Error("save ask task failed", "task_id", task.ID, "error", saveErr)
 	}
 
+	if stream != nil {
+		stream.finish(h, task, result, runErr)
+		return
+	}
 	if runErr != nil {
 		status := http.StatusBadGateway
 		message := "ask pipeline failed"
@@ -266,19 +291,32 @@ func (h *Handler) ask(c *gin.Context) {
 		c.JSON(status, body)
 		return
 	}
+	c.Set(taskIDKey, task.ID)
+	c.JSON(http.StatusCreated, h.askResponseFor(task, result))
+}
+
+func (h *Handler) askResponseFor(task *types.Task, result *askpipeline.Result) askResponse {
 	if task.Unresolved == nil {
 		task.Unresolved = []string{}
 	}
 	task.Memories = nil
-	c.Set(taskIDKey, task.ID)
-	c.JSON(http.StatusCreated, askResponse{
+	return askResponse{
 		Task:           task,
 		AllowedActions: h.allowedTaskActions(task),
 		Ask: askResult{
 			Confidence: result.Confidence, Supported: result.Supported, Citations: nonNilEvidence(result.Citations),
-			Rounds: result.Rounds, SourceErrors: result.SourceErrors, TokenUsage: result.Usage,
+			Rounds: result.Rounds, SourceErrors: result.SourceErrors, TokenUsage: result.Usage, Expansions: result.Expansions,
 		},
-	})
+	}
+}
+
+func containsFold(items []string, want string) bool {
+	for _, item := range items {
+		if strings.EqualFold(strings.TrimSpace(item), want) {
+			return true
+		}
+	}
+	return false
 }
 
 func filterAskSources(sources []askpipeline.Source, requested []string) ([]askpipeline.Source, error) {

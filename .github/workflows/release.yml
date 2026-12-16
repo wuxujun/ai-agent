@@ -32,23 +32,18 @@ jobs:
         include:
           - os: darwin
             arch: amd64
-            artifact_name: ai-agent-darwin-amd64
             asset_name: ai-agent-darwin-amd64.tar.gz
           - os: darwin
             arch: arm64
-            artifact_name: ai-agent-darwin-arm64
             asset_name: ai-agent-darwin-arm64.tar.gz
           - os: linux
             arch: amd64
-            artifact_name: ai-agent-linux-amd64
             asset_name: ai-agent-linux-amd64.tar.gz
           - os: linux
             arch: arm64
-            artifact_name: ai-agent-linux-arm64
             asset_name: ai-agent-linux-arm64.tar.gz
           - os: windows
             arch: amd64
-            artifact_name: ai-agent-windows-amd64
             asset_name: ai-agent-windows-amd64.zip
 
     steps:
@@ -64,11 +59,13 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Package Release Directory Structure
+      - name: Build and verify release archive
         env:
           APP_VERSION: ${{ inputs.version || github.ref_name }}
+          PLATFORM: ${{ matrix.os }}/${{ matrix.arch }}
+          ASSET_NAME: ${{ matrix.asset_name }}
         run: |
-          [[ "$APP_VERSION" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+([.+-][A-Za-z0-9.+-]+)?$ ]] || { echo "Invalid release version" >&2; exit 1; }
+          [[ "$APP_VERSION" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?(\+[A-Za-z0-9.-]+)?$ ]] || { echo "Invalid release version" >&2; exit 1; }
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           if git show-ref --verify --quiet "refs/tags/$APP_VERSION"; then
             test "$(git rev-parse "refs/tags/${APP_VERSION}^{commit}")" = "$GITHUB_SHA"
@@ -77,48 +74,9 @@ jobs:
             test "$(git rev-parse "${GITHUB_REF}^{commit}")" = "$GITHUB_SHA"
           fi
           test -z "$(git status --porcelain)"
-          mkdir -p dist/build_stage/${{ matrix.artifact_name }}
-          EXEC_NAME="server"
-          if [ "${{ matrix.os }}" = "windows" ]; then
-            EXEC_NAME="server.exe"
-          fi
-
-          # 编译 Go 二进制文件
-          CGO_ENABLED=0 GOOS=${{ matrix.os }} GOARCH=${{ matrix.arch }} go build \
-            -ldflags="-s -w -X github.com/wuxujun/ai-agent/internal/buildinfo.Version=${APP_VERSION}" \
-            -o dist/build_stage/${{ matrix.artifact_name }}/${EXEC_NAME} \
-            ./cmd/server
-
-          python3 - <<'PYMETA'
-          import json, os
-          from pathlib import Path
-          metadata = {"version": os.environ["APP_VERSION"], "commit": os.environ["GITHUB_SHA"],
-                      "repository": os.environ["GITHUB_REPOSITORY"], "run_id": os.environ["GITHUB_RUN_ID"],
-                      "platform": "${{ matrix.os }}/${{ matrix.arch }}"}
-          Path("dist/build_stage/${{ matrix.artifact_name }}/build-provenance.json").write_text(json.dumps(metadata, indent=2) + "\n")
-          PYMETA
-
-          # 复制配置文件和必要的资产目录
-          cp config.yaml dist/build_stage/${{ matrix.artifact_name }}/
-          cp teams.yaml dist/build_stage/${{ matrix.artifact_name }}/
-          cp -r skills dist/build_stage/${{ matrix.artifact_name }}/
-          if [ "${{ matrix.os }}" = "linux" ]; then
-            cp deploy/systemd/ai-agent.service dist/build_stage/${{ matrix.artifact_name }}/
-          fi
-          mkdir -p dist/build_stage/${{ matrix.artifact_name }}/data \
-                   dist/build_stage/${{ matrix.artifact_name }}/logs \
-                   dist/build_stage/${{ matrix.artifact_name }}/workspace
-
-      - name: Create Archive (.tar.gz / .zip)
-        run: |
-          mkdir -p dist
-          cd dist/build_stage
-          if [ "${{ matrix.os }}" = "windows" ]; then
-            zip -r ../${{ matrix.asset_name }} ${{ matrix.artifact_name }}
-          else
-            tar -czvf ../${{ matrix.asset_name }} ${{ matrix.artifact_name }}
-          fi
-          cd ..
+          ./build.sh --unversioned --version "$APP_VERSION" --platform "$PLATFORM"
+          cd dist
+          sha256sum --check "$ASSET_NAME.sha256"
 
       - name: Upload Artifacts to Action Summary
         uses: actions/upload-artifact@v4
@@ -153,6 +111,17 @@ jobs:
           sha256sum *.tar.gz *.zip > SHA256SUMS
           sha256sum --check SHA256SUMS
 
+      - name: Determine release channel
+        id: channel
+        env:
+          APP_VERSION: ${{ inputs.version || github.ref_name }}
+        run: |
+          prerelease=false
+          if [[ "${APP_VERSION%%+*}" == *-* ]]; then
+            prerelease=true
+          fi
+          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
@@ -161,7 +130,7 @@ jobs:
           tag_name: ${{ inputs.version || github.ref_name }}
           target_commitish: ${{ github.sha }}
           draft: false
-          prerelease: false
+          prerelease: ${{ steps.channel.outputs.prerelease }}
           generate_release_notes: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

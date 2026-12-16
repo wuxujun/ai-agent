@@ -20,7 +20,7 @@ func (s *stubIndex) SearchMemories(context.Context, string, string, string, []fl
 func (s *stubIndex) DeleteMemoryIDs(context.Context, []string) error { return nil }
 func (s *stubIndex) DeleteTask(context.Context, string) error        { return nil }
 func (s *stubIndex) DeleteTenant(context.Context, string) error      { return nil }
-func (s *stubIndex) DeleteAllTaskMemories(context.Context) error      { return nil }
+func (s *stubIndex) DeleteAllTaskMemories(context.Context) error     { return nil }
 
 func TestSecondaryIndexRequiresTenantScope(t *testing.T) {
 	p := &PostgresStore{secondaryIndex: &stubIndex{}}

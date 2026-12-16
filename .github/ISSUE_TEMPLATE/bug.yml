@@ -1,0 +1,67 @@
+name: 缺陷报告 / Bug
+description: 报告一个缺陷（修复时必须附回归测试）
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ⚠️ 不要粘贴 API Key、Authorization 头、Cookie、审批数据或带凭据的 DSN。
+  - type: textarea
+    id: summary
+    attributes:
+      label: 问题描述
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: 复现步骤
+      description: 最好提供 Sample/agent-api.http 里的请求，或一条 go test 命令。
+      placeholder: |
+        1. go run ./cmd/server
+        2. 发送 POST /api/...
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望行为
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: 实际行为与日志
+      description: 附上 request id 或 trace id（如果有），日志请先脱敏。
+      render: text
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: 版本 / commit
+      placeholder: git rev-parse --short HEAD
+  - type: input
+    id: packages
+    attributes:
+      label: 怀疑涉及的包
+      placeholder: internal/api
+  - type: checkboxes
+    id: risk
+    attributes:
+      label: 影响范围（勾选任一项会被标为 high-risk）
+      options:
+        - label: 认证或权限绕过
+        - label: 密钥或敏感数据泄露到日志或响应
+        - label: 工作区路径穿越、URL 白名单或私有网络限制失效
+        - label: 租户隔离失效
+        - label: 数据竞争、死锁或 goroutine 泄漏
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: 验收标准
+      value: |
+        - [ ] 新增回归测试，修复前失败、修复后通过
+        - [ ] go vet ./... 和 go test ./... 通过

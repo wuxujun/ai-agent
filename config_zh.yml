@@ -513,9 +513,10 @@ mcp:
       risk_level: "high"
       # rag_search 已经通过 rag.search_url（AI_AGENT_RAG_SEARCH_URL）接入，
       # 这里再注册会重复调用。
-      include_tools: [wiki_search]
+      include_tools: [wiki_search, wiki_get_page]
       tool_overrides:
         wiki_search: {risk_level: "low", read_only: true}
+        wiki_get_page: {risk_level: "low", read_only: true}
       timeout_seconds: 30
   # 示例：
   # servers:
@@ -700,4 +701,4 @@ ask:
     wiki: true       # 本地 LLM Wiki
     history: true
     mcp:
-      - {tool: "mcp_xkt_wiki_search", label: "mcp:xkt:wiki", parser: "xkt_wiki", defaults: {top_k: 5}}
+      - {tool: "mcp_xkt_wiki_search", label: "mcp:xkt:wiki", parser: "xkt_wiki", defaults: {top_k: 5}, page_tool: "mcp_xkt_wiki_get_page"}

@@ -28,7 +28,7 @@ import (
 	"github.com/wuxujun/ai-agent/internal/types"
 	"github.com/wuxujun/ai-agent/internal/uncertainty"
 	"go.opentelemetry.io/otel"
-	"google.golang.org/adk/model"
+	"google.golang.org/adk/v2/model"
 )
 
 type Engine struct {

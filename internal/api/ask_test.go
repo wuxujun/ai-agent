@@ -42,12 +42,12 @@ func (askNoopGuard) Detect(context.Context, *types.Task, []promptguard.Source) (
 
 type askMCPTool struct{}
 
-func (askMCPTool) Name() string                    { return "mcp_xkt_rag_search" }
-func (askMCPTool) Description() string             { return "" }
-func (askMCPTool) Parameters() map[string]any      { return nil }
-func (askMCPTool) RiskLevel() types.RiskLevel      { return types.RiskLevelLow }
-func (askMCPTool) IsMCPTool() bool                 { return true }
-func (askMCPTool) IsReadOnly() bool                { return true }
+func (askMCPTool) Name() string               { return "mcp_xkt_rag_search" }
+func (askMCPTool) Description() string        { return "" }
+func (askMCPTool) Parameters() map[string]any { return nil }
+func (askMCPTool) RiskLevel() types.RiskLevel { return types.RiskLevelLow }
+func (askMCPTool) IsMCPTool() bool            { return true }
+func (askMCPTool) IsReadOnly() bool           { return true }
 func (askMCPTool) Execute(context.Context, string, map[string]any) (*tools.ToolResult, error) {
 	return &tools.ToolResult{Structured: json.RawMessage(`{"ok":true,"chunks":[{"chunk_id":"c1","title":"PBL 指南","url":"https://kb/pbl","score":0.9,"content":"导师是张老师"}]}`)}, nil
 }
@@ -104,17 +104,17 @@ func TestAskEndToEndSavesTask(t *testing.T) {
 		t.Fatalf("ask: %d %s", w.Code, w.Body.String())
 	}
 	var resp struct {
-		ID             string   `json:"id"`
-		TenantID       string   `json:"tenant_id"`
-		Goal           string   `json:"goal"`
-		Status         string   `json:"status"`
-		Mode           string   `json:"mode"`
-		FinalAnswer    string   `json:"final_answer"`
-		Unresolved     []string `json:"unresolved"`
-		TokenBudget    int      `json:"token_budget"`
-		LLMCalls       int      `json:"llm_calls"`
+		ID             string            `json:"id"`
+		TenantID       string            `json:"tenant_id"`
+		Goal           string            `json:"goal"`
+		Status         string            `json:"status"`
+		Mode           string            `json:"mode"`
+		FinalAnswer    string            `json:"final_answer"`
+		Unresolved     []string          `json:"unresolved"`
+		TokenBudget    int               `json:"token_budget"`
+		LLMCalls       int               `json:"llm_calls"`
 		Trace          []types.StepTrace `json:"trace"`
-		AllowedActions []string `json:"allowed_actions"`
+		AllowedActions []string          `json:"allowed_actions"`
 		Ask            struct {
 			Confidence string `json:"confidence"`
 			Supported  bool   `json:"supported"`
@@ -187,7 +187,9 @@ func TestAskTaskCannotBeExecuted(t *testing.T) {
 	st := store.NewMemoryStore()
 	r := askRouter(t, st)
 	w := doAsk(t, r, "key-a", `{"question":"PBL 的导师是谁？"}`)
-	var resp struct{ ID string `json:"id"` }
+	var resp struct {
+		ID string `json:"id"`
+	}
 	_ = json.Unmarshal(w.Body.Bytes(), &resp)
 	for _, path := range []string{"/run", "/run-all"} {
 		req := httptest.NewRequest(http.MethodPost, "/api/tasks/"+resp.ID+path, nil)

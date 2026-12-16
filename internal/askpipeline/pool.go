@@ -55,6 +55,18 @@ func (p *evidencePool) add(items []Evidence) []Evidence {
 	return added
 }
 
+// expand replaces the snippet of label with fuller text, bounded by limit.
+func (p *evidencePool) expand(label, text string, limit int) bool {
+	for i := range p.items {
+		if p.items[i].Label == label {
+			p.items[i].Snippet = truncateBytes(text, limit)
+			p.items[i].Expanded = true
+			return true
+		}
+	}
+	return false
+}
+
 func (p *evidencePool) drop(labels []string) {
 	for _, label := range labels {
 		p.dropped[strings.ToUpper(strings.TrimSpace(label))] = true
