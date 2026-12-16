@@ -187,25 +187,25 @@ type Config struct {
 	} `mapstructure:"embedding"`
 
 	RAG struct {
-		SearchURL              string `mapstructure:"search_url"`
-		SearchMethod           string `mapstructure:"search_method"`
-		Authorization          string `mapstructure:"authorization"`
-		ToolName               string `mapstructure:"tool_name"`
+		SearchURL     string `mapstructure:"search_url"`
+		SearchMethod  string `mapstructure:"search_method"`
+		Authorization string `mapstructure:"authorization"`
+		ToolName      string `mapstructure:"tool_name"`
 		// SearchTopK / SearchMinScore are sent as top_k / min_score in the
 		// MCP tools/call arguments of the third-party RAG search tool.
-		SearchTopK     int     `mapstructure:"search_top_k"`
-		SearchMinScore float64 `mapstructure:"search_min_score"`
-		ContextMode            string `mapstructure:"context_mode"`
-		JITSearchMaxCalls      int    `mapstructure:"jit_search_max_calls"`
-		JITRetrievalMaxCycles  int    `mapstructure:"jit_retrieval_max_cycles"`
-		JITFetchMaxItems       int    `mapstructure:"jit_fetch_max_items"`
-		JITRAGFetchMaxBytes    int    `mapstructure:"jit_rag_fetch_max_bytes"`
-		JITMemoryFetchMaxBytes int    `mapstructure:"jit_memory_fetch_max_bytes"`
-		SessionRecentTaskLimit int    `mapstructure:"session_recent_task_limit"`
-		MaxPromptMemories      int    `mapstructure:"max_prompt_memories"`
-		MaxMemoryBytes         int    `mapstructure:"max_memory_bytes"`
-		MaxMemoryPromptBytes   int    `mapstructure:"max_memory_prompt_bytes"`
-		MaxRawFallbackBytes    int    `mapstructure:"max_raw_fallback_bytes"`
+		SearchTopK             int     `mapstructure:"search_top_k"`
+		SearchMinScore         float64 `mapstructure:"search_min_score"`
+		ContextMode            string  `mapstructure:"context_mode"`
+		JITSearchMaxCalls      int     `mapstructure:"jit_search_max_calls"`
+		JITRetrievalMaxCycles  int     `mapstructure:"jit_retrieval_max_cycles"`
+		JITFetchMaxItems       int     `mapstructure:"jit_fetch_max_items"`
+		JITRAGFetchMaxBytes    int     `mapstructure:"jit_rag_fetch_max_bytes"`
+		JITMemoryFetchMaxBytes int     `mapstructure:"jit_memory_fetch_max_bytes"`
+		SessionRecentTaskLimit int     `mapstructure:"session_recent_task_limit"`
+		MaxPromptMemories      int     `mapstructure:"max_prompt_memories"`
+		MaxMemoryBytes         int     `mapstructure:"max_memory_bytes"`
+		MaxMemoryPromptBytes   int     `mapstructure:"max_memory_prompt_bytes"`
+		MaxRawFallbackBytes    int     `mapstructure:"max_raw_fallback_bytes"`
 	} `mapstructure:"rag"`
 
 	MCP struct {
