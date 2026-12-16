@@ -738,10 +738,17 @@ func ragResponsePreview(body []byte, limit int) (string, bool) {
 }
 
 func buildSearchArguments(query string) map[string]any {
+	topK, minScore := 5, 0.0
+	if cfg := config.Get(); cfg != nil {
+		if cfg.RAG.SearchTopK > 0 {
+			topK = cfg.RAG.SearchTopK
+		}
+		minScore = cfg.RAG.SearchMinScore
+	}
 	return map[string]any{
 		"query":           query,
-		"top_k":           5,
-		"min_score":       0.0,
+		"top_k":           topK,
+		"min_score":       minScore,
 		"rewrite":         false,
 		"include_sources": true,
 		"include_chunks":  true,
