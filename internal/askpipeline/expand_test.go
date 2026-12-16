@@ -44,7 +44,7 @@ func TestExpandBeforeNextRoundAndEvents(t *testing.T) {
 	if !strings.Contains(llm.prompts[SceneReview][1], "全文：共 8 次课") {
 		t.Fatal("second review must see the expanded text")
 	}
-	want := []string{EventRefine, EventRetrieve, EventReview, EventExpand, EventReview, EventCompose}
+	want := []string{EventRefine, EventRetrieve, EventReview, EventExpand, EventReview, EventCompose, EventAnswerDelta, EventCompose}
 	if strings.Join(events, ",") != strings.Join(want, ",") {
 		t.Fatalf("events = %v", events)
 	}

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 
+	llmcore "github.com/wuxujun/ai-agent/internal/llm"
 	"github.com/wuxujun/ai-agent/internal/types"
 )
 
@@ -46,6 +47,10 @@ const (
 	EventExpand   = "expand"
 	EventReview   = "review"
 	EventCompose  = "compose"
+	// EventAnswerDelta carries answer text while compose is generating. The
+	// concatenated deltas are the model's draft; the final, citation-checked
+	// answer is Result.Answer (see compose end event "answer_changed").
+	EventAnswerDelta = "answer_delta"
 )
 
 // maxExpansions bounds full-text fetches per question.
@@ -288,13 +293,42 @@ func Run(ctx context.Context, req Request) (*Result, error) {
 		gaps = lastReview.Missing
 	}
 	var composed composeOutput
-	usage, err := req.LLM.CallJSON(ctx, SceneCompose, composeSystem, composePrompt(question, evidence, gaps), composeSchema, &composed)
+	prompt := composePrompt(question, evidence, gaps)
+	var usage types.TokenUsage
+	var err error
+	streamed := ""
+	if req.OnEvent != nil {
+		req.emit(Event{Type: EventCompose, Data: map[string]any{"phase": "start"}})
+		deltas := newDeltaBuffer(func(text string) {
+			req.emit(Event{Type: EventAnswerDelta, Data: map[string]any{"text": text}})
+		})
+		if streaming, ok := req.LLM.(StreamingLLM); ok {
+			field := llmcore.NewJSONStringFieldStream("answer", deltas.add)
+			usage, err = streaming.CallJSONStream(ctx, SceneCompose, composeSystem, prompt, composeSchema, &composed, field.Write)
+		} else {
+			usage, err = req.LLM.CallJSON(ctx, SceneCompose, composeSystem, prompt, composeSchema, &composed)
+		}
+		if err == nil && deltas.total() == "" {
+			// Provider did not stream: deliver the draft in one delta so
+			// clients handle both cases the same way.
+			deltas.add(strings.TrimSpace(composed.Answer))
+		}
+		deltas.flush()
+		streamed = deltas.total()
+	} else {
+		usage, err = req.LLM.CallJSON(ctx, SceneCompose, composeSystem, prompt, composeSchema, &composed)
+	}
 	res.addUsage(usage)
 	if err != nil {
 		return res, fmt.Errorf("compose answer: %w", err)
 	}
 	finalize(res, composed, evidence, gaps)
-	req.emit(Event{Type: EventCompose, Data: map[string]any{"confidence": res.Confidence, "citations": len(res.Citations)}})
+	endData := map[string]any{"confidence": res.Confidence, "citations": len(res.Citations)}
+	if req.OnEvent != nil {
+		endData["phase"] = "end"
+		endData["answer_changed"] = strings.TrimSpace(streamed) != strings.TrimSpace(res.Answer)
+	}
+	req.emit(Event{Type: EventCompose, Data: endData})
 	return res, nil
 }
 

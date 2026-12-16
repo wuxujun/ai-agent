@@ -70,6 +70,17 @@ func (DefaultLLM) CallJSON(ctx context.Context, scene, systemPrompt, userPrompt 
 	return llmcore.CallJSON(ctx, llmcore.ConfigForScene(scene), systemPrompt, userPrompt, schema, dest)
 }
 
+// StreamingLLM is optionally implemented by an LLM that can stream the raw
+// structured output. onChunk receives raw model text (JSON fragments).
+// Providers without streaming fall back to a single non-streamed call.
+type StreamingLLM interface {
+	CallJSONStream(ctx context.Context, scene, systemPrompt, userPrompt string, schema map[string]any, dest any, onChunk func(string)) (types.TokenUsage, error)
+}
+
+func (DefaultLLM) CallJSONStream(ctx context.Context, scene, systemPrompt, userPrompt string, schema map[string]any, dest any, onChunk func(string)) (types.TokenUsage, error) {
+	return llmcore.CallJSONStream(ctx, llmcore.ConfigForScene(scene), systemPrompt, userPrompt, schema, dest, onChunk)
+}
+
 const (
 	SceneRefine  = config.LLMSceneRAGQueryRewriter
 	SceneReview  = config.LLMSceneAnswerVerifier

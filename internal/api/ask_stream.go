@@ -19,9 +19,12 @@ import (
 // 200 once streaming starts; pipeline failures arrive as an "error" event.
 //
 // Events, in order: task (id and status), then refine / retrieve / expand /
-// review per round, compose, and finally either "done" (the full task JSON,
-// identical to the non-streaming 201 body) or "error". Comment lines keep the
-// connection alive between slow model calls.
+// review per round, compose {phase: start}, answer_delta {text} while the
+// answer is generated, compose {phase: end, answer_changed}, and finally
+// either "done" (the full task JSON, identical to the non-streaming 201 body)
+// or "error". When answer_changed is true the citation check altered the
+// draft, and clients should replace the streamed text with done.final_answer.
+// Comment lines keep the connection alive between slow model calls.
 type askStream struct {
 	c       *gin.Context
 	mu      sync.Mutex
