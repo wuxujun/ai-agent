@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/wuxujun/ai-agent/internal/buildinfo"
 	"github.com/wuxujun/ai-agent/internal/config"
 	llmcore "github.com/wuxujun/ai-agent/internal/llm"
 	"github.com/wuxujun/ai-agent/internal/logger"
@@ -195,6 +196,14 @@ func RegisterRoutes(r *gin.Engine, st store.Store, eng *orchestrator.Engine, mc 
 
 	r.GET("/ping", func(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"message": "pong"})
+	})
+	r.GET("/api/version", func(c *gin.Context) {
+		commit, goVersion := buildinfo.RuntimeVersions()
+		c.JSON(http.StatusOK, gin.H{
+			"version":    buildinfo.Current(),
+			"commit":     commit,
+			"go_version": goVersion,
+		})
 	})
 	r.GET("/ready", func(c *gin.Context) {
 		ctx, cancel := context.WithTimeout(c.Request.Context(), 3*time.Second)

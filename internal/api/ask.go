@@ -30,6 +30,7 @@ const maxAskQuestionRunes = 2000
 // question is accepted as an alias. max_rounds and sources are ask-specific.
 type askRequest struct {
 	ID               string   `json:"id"`
+	TenantID         string   `json:"tenant_id"`
 	SessionID        string   `json:"session_id"`
 	Goal             string   `json:"goal"`
 	Question         string   `json:"question"`
@@ -115,7 +116,10 @@ func (h *Handler) ask(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid session id"})
 		return
 	}
-	principal := principalFromGin(c)
+	principal, ok := applyRequestTenant(c, req.TenantID)
+	if !ok {
+		return
+	}
 	req.ID = strings.TrimSpace(req.ID)
 	if req.ID != "" {
 		if !validRequestID(req.ID) {
