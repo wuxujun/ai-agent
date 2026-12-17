@@ -190,6 +190,11 @@ func TestExternalRedisTaskExport(t *testing.T) {
 		}
 		result := map[string]string{}
 		for _, key := range keys {
+			// The Redis instance is shared with other packages' tests running
+			// in parallel; only keys belonging to this task or tenant matter.
+			if !strings.Contains(key, task.ID) && !strings.Contains(key, task.TenantID) {
+				continue
+			}
 			raw, err := st.client.Dump(t.Context(), key).Result()
 			if err != nil {
 				t.Fatal(err)
