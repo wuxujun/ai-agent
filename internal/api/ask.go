@@ -261,7 +261,7 @@ func (h *Handler) ask(c *gin.Context) {
 	}
 	var stream *askStream
 	if req.Stream {
-		stream = startAskStream(c, task.ID)
+		stream = startAskStream(c, task.ID, task.SessionID)
 		pipelineReq.OnEvent = stream.event
 	}
 	result, runErr := askpipeline.Run(runCtx, pipelineReq)
