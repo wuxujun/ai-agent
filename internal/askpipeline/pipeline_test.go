@@ -328,3 +328,98 @@ func TestToolSourceRefusesHighRiskTool(t *testing.T) {
 		t.Fatal("high-risk tool must not be executed by ask")
 	}
 }
+
+// streamScriptLLM streams the compose answer as raw JSON fragments.
+type streamScriptLLM struct {
+	scriptLLM
+	chunks []string
+}
+
+func (s *streamScriptLLM) CallJSONStream(ctx context.Context, scene, system, user string, schema map[string]any, dest any, onChunk func(string)) (types.TokenUsage, error) {
+	if scene != SceneCompose {
+		return s.CallJSON(ctx, scene, system, user, schema, dest)
+	}
+	for _, c := range s.chunks {
+		onChunk(c)
+	}
+	return s.CallJSON(ctx, scene, system, user, schema, dest)
+}
+
+func collectEvents(events *[]Event, mu *sync.Mutex) func(Event) {
+	return func(e Event) { mu.Lock(); *events = append(*events, e); mu.Unlock() }
+}
+
+func deltaText(events []Event) string {
+	var b strings.Builder
+	for _, e := range events {
+		if e.Type == EventAnswerDelta {
+			b.WriteString(e.Data["text"].(string))
+		}
+	}
+	return b.String()
+}
+
+func TestComposeStreamsAnswerDeltas(t *testing.T) {
+	src := &fakeSource{name: "wiki", byQuery: map[string][]Evidence{"PBL 导师": {ev("wiki", "a", "导师是张老师", 0.9)}}}
+	llm := &streamScriptLLM{
+		scriptLLM: scriptLLM{
+			refine:  []refineOutput{{Queries: []string{"PBL 导师"}}},
+			review:  []reviewOutput{{Sufficient: true, Coverage: 0.9}},
+			compose: []composeOutput{{Answer: "导师是张老师。[E1]", Citations: []string{"E1"}, Confidence: "high"}},
+		},
+		chunks: []string{`{"answer":"导师是`, `张老师。[E1]","citations":["E1"],"confidence":"high"}`},
+	}
+	var events []Event
+	var mu sync.Mutex
+	res, err := Run(context.Background(), Request{Question: "PBL 的导师是谁？", Sources: []Source{src}, LLM: llm, OnEvent: collectEvents(&events, &mu)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := deltaText(events); got != "导师是张老师。[E1]" {
+		t.Fatalf("deltas = %q", got)
+	}
+	last := events[len(events)-1]
+	if last.Type != EventCompose || last.Data["phase"] != "end" || last.Data["answer_changed"] != false || res.Answer != "导师是张老师。[E1]" {
+		t.Fatalf("last event = %+v answer = %q", last, res.Answer)
+	}
+	for _, e := range events {
+		if e.Type == EventAnswerDelta && strings.Contains(e.Data["text"].(string), "citations") {
+			t.Fatal("non-answer JSON leaked into deltas")
+		}
+	}
+}
+
+func TestComposeWithoutStreamingSendsOneDelta(t *testing.T) {
+	src := &fakeSource{name: "wiki", byQuery: map[string][]Evidence{"q": {ev("wiki", "a", "x", 0.9)}}}
+	llm := &scriptLLM{
+		refine:  []refineOutput{{Queries: []string{"q"}}},
+		review:  []reviewOutput{{Sufficient: true, Coverage: 0.9}},
+		compose: []composeOutput{{Answer: "x [E1] 编造 [E9]", Citations: []string{"E1", "E9"}, Confidence: "high"}},
+	}
+	var events []Event
+	var mu sync.Mutex
+	res, err := Run(context.Background(), Request{Question: "q?", Sources: []Source{src}, LLM: llm, OnEvent: collectEvents(&events, &mu)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := deltaText(events); got != "x [E1] 编造 [E9]" {
+		t.Fatalf("deltas = %q", got)
+	}
+	last := events[len(events)-1]
+	if changed := last.Data["answer_changed"]; changed != (strings.TrimSpace(res.Answer) != "x [E1] 编造 [E9]") {
+		t.Fatalf("answer_changed = %v, final = %q", changed, res.Answer)
+	}
+}
+
+func TestDeltaBufferCoalesces(t *testing.T) {
+	var out []string
+	now := time.Unix(0, 0)
+	b := &deltaBuffer{emit: func(s string) { out = append(out, s) }, now: func() time.Time { return now }, lastFlush: now}
+	for i := 0; i < 100; i++ {
+		b.add("字")
+	}
+	b.flush()
+	if len(out) < 2 || len(out) > 4 || b.total() != strings.Repeat("字", 100) {
+		t.Fatalf("flushes = %d", len(out))
+	}
+}
