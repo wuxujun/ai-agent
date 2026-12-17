@@ -136,7 +136,9 @@ func RegisterMCPTools(ctx context.Context, servers []config.MCPServerConfig, reg
 				description:    remote.Description,
 				properties:     cloneMap(remote.Properties()),
 				required:       remote.Required(),
-				risk:           mcpRiskLevel(server.config.RiskLevel),
+				passthrough:    mcpSchemaIsOpen(remote.InputSchema),
+				readOnly:       mcpToolReadOnly(server.config, remote.Name),
+				risk:           mcpRiskLevel(mcpToolRiskLevel(server.config, remote.Name)),
 				client:         server.client,
 				allowedTenants: append([]string(nil), server.config.AllowedTenants...),
 			})
@@ -193,6 +195,35 @@ func discoverMCPServer(parent context.Context, item discoveredMCPServer) discove
 	if maxTools <= 0 {
 		maxTools = 64
 	}
+	if len(server.IncludeTools) > 0 {
+		allowed := make(map[string]bool, len(server.IncludeTools))
+		for _, name := range server.IncludeTools {
+			allowed[strings.TrimSpace(name)] = true
+		}
+		filtered := remoteTools[:0:0]
+		found := make(map[string]bool, len(allowed))
+		for _, remote := range remoteTools {
+			if allowed[remote.Name] {
+				filtered = append(filtered, remote)
+				found[remote.Name] = true
+			}
+		}
+		var missing []string
+		for name := range allowed {
+			if name != "" && !found[name] {
+				missing = append(missing, name)
+			}
+		}
+		if len(missing) > 0 {
+			sort.Strings(missing)
+			closeCtx, closeCancel := context.WithTimeout(context.Background(), 2*time.Second)
+			_ = client.Close(closeCtx)
+			closeCancel()
+			item.err = fmt.Errorf("include_tools not offered by server: %s", strings.Join(missing, ", "))
+			return item
+		}
+		remoteTools = filtered
+	}
 	if len(remoteTools) > maxTools {
 		closeCtx, closeCancel := context.WithTimeout(context.Background(), 2*time.Second)
 		_ = client.Close(closeCtx)
@@ -230,12 +261,17 @@ type mcpRemoteTool struct {
 	description    string
 	properties     map[string]any
 	required       []string
+	readOnly       bool
+	passthrough    bool // schema allows params beyond "properties" (oneOf/anyOf/additionalProperties)
 	risk           types.RiskLevel
 	client         *mcpclient.Client
 	allowedTenants []string
 }
 
 func (t *mcpRemoteTool) IsMCPTool() bool { return true }
+
+// IsReadOnly reports the operator's read_only assertion for this server.
+func (t *mcpRemoteTool) IsReadOnly() bool { return t.readOnly }
 
 func (t *mcpRemoteTool) Name() string { return t.localName }
 
@@ -250,7 +286,30 @@ func (t *mcpRemoteTool) Description() string {
 	return fmt.Sprintf("[%s MCP; untrusted server description] %s", t.serverName, description)
 }
 
-func (t *mcpRemoteTool) Parameters() map[string]any { return cloneMap(t.properties) }
+func (t *mcpRemoteTool) Parameters() map[string]any { return deepCloneMap(t.properties) }
+
+func deepCloneMap(source map[string]any) map[string]any {
+	cloned := make(map[string]any, len(source))
+	for key, value := range source {
+		cloned[key] = deepCloneValue(value)
+	}
+	return cloned
+}
+
+func deepCloneValue(value any) any {
+	switch typed := value.(type) {
+	case map[string]any:
+		return deepCloneMap(typed)
+	case []any:
+		out := make([]any, len(typed))
+		for i, v := range typed {
+			out[i] = deepCloneValue(v)
+		}
+		return out
+	default:
+		return value
+	}
+}
 
 func (t *mcpRemoteTool) RiskLevel() types.RiskLevel { return t.risk }
 
@@ -285,9 +344,15 @@ func (t *mcpRemoteTool) Execute(ctx context.Context, _ string, params map[string
 		return nil, err
 	}
 	arguments := make(map[string]any, len(t.properties))
-	for name := range t.properties {
-		if value, exists := params[name]; exists {
+	if t.passthrough {
+		for name, value := range params {
 			arguments[name] = value
+		}
+	} else {
+		for name := range t.properties {
+			if value, exists := params[name]; exists {
+				arguments[name] = value
+			}
 		}
 	}
 	result, err := t.client.CallTool(ctx, t.remoteName, arguments)
@@ -301,7 +366,39 @@ func (t *mcpRemoteTool) Execute(ctx context.Context, _ string, params map[string
 	return &ToolResult{
 		Query:       t.serverName + "/" + t.remoteName,
 		Observation: observation,
+		Structured:  append([]byte(nil), result.StructuredContent...),
 	}, nil
+}
+
+func mcpToolRiskLevel(server config.MCPServerConfig, remoteName string) string {
+	if override, ok := server.ToolOverrides[remoteName]; ok && strings.TrimSpace(override.RiskLevel) != "" {
+		return override.RiskLevel
+	}
+	return server.RiskLevel
+}
+
+func mcpToolReadOnly(server config.MCPServerConfig, remoteName string) bool {
+	if override, ok := server.ToolOverrides[remoteName]; ok && override.ReadOnly != nil {
+		return *override.ReadOnly
+	}
+	return server.ReadOnly
+}
+
+// mcpSchemaIsOpen reports whether filtering arguments by top-level
+// "properties" would silently drop legal parameters.
+func mcpSchemaIsOpen(schema map[string]any) bool {
+	if props, _ := schema["properties"].(map[string]any); len(props) == 0 {
+		return true
+	}
+	for _, key := range []string{"oneOf", "anyOf", "allOf", "patternProperties"} {
+		if _, ok := schema[key]; ok {
+			return true
+		}
+	}
+	if v, ok := schema["additionalProperties"]; ok && v != false {
+		return true
+	}
+	return false
 }
 
 func isStringSchema(value any) bool {
@@ -358,6 +455,29 @@ func cloneMap(source map[string]any) map[string]any {
 		cloned[key] = value
 	}
 	return cloned
+}
+
+// IsParallelSafe reports whether a tool may run concurrently with others.
+// Built-in tools rely on RiskLevel; untrusted MCP tools additionally require
+// an explicit read_only declaration, because risk_level only controls approval.
+func IsParallelSafe(candidate Tool) bool {
+	if candidate == nil || candidate.RiskLevel() != types.RiskLevelLow {
+		return false
+	}
+	if !IsMCPTool(candidate) {
+		return true
+	}
+	type readOnly interface{ IsReadOnly() bool }
+	if marked, ok := candidate.(readOnly); ok {
+		return marked.IsReadOnly()
+	}
+	type unwrapper interface{ Unwrap() Tool }
+	if wrapped, ok := candidate.(unwrapper); ok {
+		if marked, ok := wrapped.Unwrap().(readOnly); ok {
+			return marked.IsReadOnly()
+		}
+	}
+	return false
 }
 
 // IsMCPTool reports whether a registry entry wraps a dynamically discovered

@@ -9,21 +9,24 @@ import (
 	"github.com/wuxujun/ai-agent/internal/config"
 	"github.com/wuxujun/ai-agent/internal/tools"
 	"github.com/wuxujun/ai-agent/internal/types"
-	"google.golang.org/adk/model"
+	"google.golang.org/adk/v2/model"
 	"google.golang.org/genai"
 )
 
 type mockLLM struct {
-	response *model.LLMResponse
-	calls    int
+	model.LLM // satisfies newer interface methods; tests never call them
+	response  *model.LLMResponse
+	calls     int
 }
 
 type sequenceADKLLM struct {
+	model.LLM // satisfies newer interface methods; tests never call them
 	responses []*model.LLMResponse
 	calls     int
 }
 
 type streamingADKLLM struct {
+	model.LLM // satisfies newer interface methods; tests never call them
 	responses []*model.LLMResponse
 }
 

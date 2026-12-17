@@ -67,7 +67,7 @@ api:
   # 上面的旧版 api_key 仍作为“default”管理员身份。
   tenants:
     project_a:
-      # api_key: "XKT#2026"
+      # api_key: "" # 通过部署环境的密钥管理注入，不要写入本文件
       admin: false
       workspace_root: "./workspace/demo"
       # 留空或省略时可使用全部已配置 Team；非管理员租户配置后只能使用列表内 Team。
@@ -134,6 +134,24 @@ store:
   # 设置为0时，pgvector 使用精确扫描模式，不创建 ANN 索引。
   # 环境变量覆盖：AI_AGENT_STORE_PGVECTOR_DIMENSIONS
   pgvector_dimensions: 0
+  # vector_search 为 "meilisearch" 时使用的记忆二级索引。PostgreSQL 仍是权威数据源；
+  # 索引不可用时按 fallback_vector_search 检索。API Key 只从 api_key_env 指定的环境变量读取。
+  # dimensions 必须与 embedding 模型（bge-m3 为 1024）及 pgvector_dimensions 一致。
+  # 重建/核对：go run ./cmd/memory-reindex [--reembed] | check
+  meilisearch:
+    url: "http://127.0.0.1:7700"
+    api_key_env: "AI_AGENT_MEILISEARCH_API_KEY"
+    default_index: "ai_agent_memories"
+    session_index: "ai_agent_session_memories"
+    embedder: "memory"
+    dimensions: 1024
+    semantic_ratio: 0.5
+    candidate_multiplier: 4
+    request_timeout_seconds: 3
+    max_text_bytes: 16384
+    fallback_vector_search: "paradedb"
+    required: false
+    allow_private_network: true
   # ParadeDB 混合检索调优：每个分支候选数 = limit * multiplier，RRF K 控制排名平滑度。
   # 环境变量覆盖：AI_AGENT_STORE_PARADEDB_CANDIDATE_MULTIPLIER、AI_AGENT_STORE_PARADEDB_RRF_K、
   # AI_AGENT_STORE_PARADEDB_SLOW_QUERY_THRESHOLD_MS
@@ -351,8 +369,13 @@ llm:
       model: "agent-writer-legacy"
       max_retries: 1
     embedding:
-      model: "agent-embedding"
-      base_url: "http://127.0.0.1:4000/v1/embeddings"
+      # OpenAI 兼容接口；密钥通过 AI_AGENT_LLM_SCENES_EMBEDDING_API_KEY 注入。
+      provider: "openai"
+      model: "bge-m3"
+      # local: provider "ollama", base_url "http://127.0.0.1:11434/api/embed"
+      base_url: "https://embed.vuc.cc/v1/embeddings"
+      # 文件里留空；这一行必须保留，环境变量覆盖才会生效。
+      api_key: ""
 
     # 可选场景。需要时直接在当前 scenes 映射下取消注释。
   #   task_planner_economy:
@@ -411,11 +434,17 @@ llm:
 
 # Embedding 配置
 embedding:
+  # 提供商与地址在 llm.scenes.embedding 中配置（ollama bge-m3）。
   # Embedding 模型名称。留空时使用提供商默认的 Embedding 模型
   #（例如 gemini-embedding-001 或 text-embedding-3-small），
   # 而不是默认的文本生成模型。
   # 环境变量覆盖：AI_AGENT_EMBEDDING_MODEL
   model: ""
+  # 以 options.num_ctx 发送给 Ollama 的上下文长度（bge-m3 支持 8192）。
+  # Ollama 默认窗口较小，较长的记忆会返回 HTTP 500。
+  num_ctx: 8192
+  # 生成向量前保留的最大字符数（0 表示不限制）。
+  max_input_chars: 6000
 
 # 检索增强生成（RAG）配置
 rag:
@@ -480,7 +509,18 @@ rag:
 # 通用 MCP Streamable HTTP 服务。启动时通过 tools/list 发现工具，并以
 # <tool_prefix>_<远程工具名> 注册。修改此列表目前需要重启服务。
 mcp:
-  servers: []
+  servers:
+    - name: "xkt"
+      url: "https://api.thinktown.com/mcp"
+      authorization_env: "AI_AGENT_RAG_AUTHORIZATION"
+      risk_level: "high"
+      # rag_search 已经通过 rag.search_url（AI_AGENT_RAG_SEARCH_URL）接入，
+      # 这里再注册会重复调用。
+      include_tools: [wiki_search, wiki_get_page]
+      tool_overrides:
+        wiki_search: {risk_level: "low", read_only: true}
+        wiki_get_page: {risk_level: "low", read_only: true}
+      timeout_seconds: 30
   # 示例：
   # servers:
   #   - name: "github"
@@ -492,6 +532,9 @@ mcp:
   #     tool_prefix: "mcp_github"
   #     # 远程工具默认是高风险，需要经过现有审批流程。
   #     risk_level: "high"
+  #     # 并行执行必须同时满足 risk_level: "low" 且 read_only: true。
+  #     # read_only 表示该服务的工具无副作用；否则 MCP 工具一律串行。
+  #     read_only: false
   #     timeout_seconds: 15
   #     # 此服务允许发现的最大工具数（默认64）。
   #     max_tools: 64
@@ -609,6 +652,8 @@ skill:
   # 扫描 Skill 的根目录（其中包含 <name>/SKILL.md）。
   # 环境变量覆盖：AI_AGENT_SKILL_ROOT
   root: "skills"
+  # 在单智能体和多智能体规划中强制执行 Skill 的 allowed-tools（默认 true）。
+  # enforce_allowed_tools: true
 
 # Web 搜索配置
 search:
@@ -651,3 +696,12 @@ langfuse:
   # 启动同步总超时时间，单位为秒。设置为0时使用15秒。
   # 环境变量覆盖：LANGFUSE_BOOTSTRAP_TIMEOUT_SECONDS
   bootstrap_timeout_seconds: 15
+# 提问接口 POST /api/ask：问题优化 → 多源并行检索 → 审核迭代 → 整理返回。
+ask:
+  enabled: true
+  sources:
+    rag: true        # xkt rag_search，经 rag.search_url（AI_AGENT_RAG_SEARCH_URL）
+    wiki: true       # 本地 LLM Wiki
+    history: true
+    mcp:
+      - {tool: "mcp_xkt_wiki_search", label: "mcp:xkt:wiki", parser: "xkt_wiki", defaults: {top_k: 5}, page_tool: "mcp_xkt_wiki_get_page"}

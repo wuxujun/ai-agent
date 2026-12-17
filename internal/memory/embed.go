@@ -93,6 +93,7 @@ func GetEmbedding(ctx context.Context, text string) ([]float32, error) {
 
 	var vec []float32
 	var err error
+	started := time.Now()
 
 	if !providerRegistered || !providerSpec.Supports(llmprovider.CapabilityEmbedding) {
 		return localEmbedding(text), nil
@@ -118,10 +119,20 @@ func GetEmbedding(ctx context.Context, text string) ([]float32, error) {
 			}
 			return localEmbedding(text), nil
 		}
-		log.Warn("Remote embedding failed (falling back to local)", "task_id", logger.TaskID(ctx), "error", err)
+		log.Warn("Remote embedding failed (falling back to local)", "task_id", logger.TaskID(ctx),
+			"provider", string(cfg.Provider), "model", cfg.Model,
+			"duration_ms", time.Since(started).Milliseconds(), "error", err)
 		return localEmbedding(text), nil
 	}
 
+	log.Info("embedding request completed",
+		"task_id", logger.TaskID(ctx),
+		"provider", string(cfg.Provider),
+		"model", cfg.Model,
+		"input_len", len(text),
+		"dimensions", len(vec),
+		"duration_ms", time.Since(started).Milliseconds(),
+	)
 	return vec, nil
 }
 
@@ -239,7 +250,7 @@ func getOllamaEmbedding(ctx context.Context, text string, cfg llmcore.Config) ([
 	url := cfg.BaseURL
 	if strings.HasSuffix(url, "/chat") {
 		url = strings.Replace(url, "/chat", "/embeddings", 1)
-	} else if !strings.Contains(url, "/embeddings") {
+	} else if !strings.Contains(url, "/embeddings") && !strings.HasSuffix(strings.TrimSuffix(url, "/"), "/api/embed") {
 		url = strings.TrimSuffix(url, "/") + "/embeddings"
 	}
 
@@ -251,9 +262,24 @@ func getOllamaEmbedding(ctx context.Context, text string, cfg llmcore.Config) ([
 		}
 	}
 
-	reqBody := map[string]any{
-		"model":  model,
-		"prompt": text,
+	embCfg := config.Get().Embedding
+	if embCfg.MaxInputChars > 0 {
+		if runes := []rune(text); len(runes) > embCfg.MaxInputChars {
+			text = string(runes[:embCfg.MaxInputChars])
+		}
+	}
+	// /api/embed (current API) truncates inputs longer than the context window;
+	// the legacy /api/embeddings endpoint returns HTTP 500 instead.
+	modern := strings.HasSuffix(strings.TrimSuffix(url, "/"), "/api/embed")
+	reqBody := map[string]any{"model": model}
+	if modern {
+		reqBody["input"] = text
+		reqBody["truncate"] = true
+	} else {
+		reqBody["prompt"] = text
+	}
+	if embCfg.NumCtx > 0 {
+		reqBody["options"] = map[string]any{"num_ctx": embCfg.NumCtx}
 	}
 
 	b, err := json.Marshal(reqBody)
@@ -277,7 +303,17 @@ func getOllamaEmbedding(ctx context.Context, text string, cfg llmcore.Config) ([
 	defer resp.Body.Close()
 
 	if resp.StatusCode >= 300 {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, (4<<10)+1))
+		detail, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
+		var ollamaErr struct {
+			Error string `json:"error"`
+		}
+		if json.Unmarshal(detail, &ollamaErr) == nil && ollamaErr.Error != "" {
+			msg := []rune(ollamaErr.Error)
+			if len(msg) > 300 {
+				msg = msg[:300]
+			}
+			return nil, fmt.Errorf("ollama embedding HTTP %d: %s", resp.StatusCode, string(msg))
+		}
 		return nil, llmcore.NewHTTPStatusError(resp.StatusCode, resp.Header, nil)
 	}
 	payload, err := io.ReadAll(io.LimitReader(resp.Body, (4<<20)+1))
@@ -289,12 +325,15 @@ func getOllamaEmbedding(ctx context.Context, text string, cfg llmcore.Config) ([
 	}
 
 	var m struct {
-		Embedding []float32 `json:"embedding"`
+		Embedding  []float32   `json:"embedding"`
+		Embeddings [][]float32 `json:"embeddings"`
 	}
 	if err := json.Unmarshal(payload, &m); err != nil {
 		return nil, fmt.Errorf("invalid embedding response")
 	}
-
+	if len(m.Embedding) == 0 && len(m.Embeddings) > 0 {
+		m.Embedding = m.Embeddings[0]
+	}
 	if len(m.Embedding) == 0 {
 		return nil, fmt.Errorf("empty embedding returned from Ollama")
 	}

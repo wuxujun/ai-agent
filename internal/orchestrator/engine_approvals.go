@@ -53,7 +53,12 @@ func isRecoverableApprovalTask(task *types.Task) bool {
 	case types.TerminationClientCancelled, types.TerminationShutdownRollback, types.TerminationTimeout:
 		return true
 	case types.TerminationNone:
-		// Older rows predate structured termination kinds.
+		// Older rows predate structured termination kinds. An explicit API
+		// cancellation is identified by its persisted message and must never
+		// resume an approved action, matching TerminationUserCancelled.
+		if legacyUserCancellation(task) {
+			return false
+		}
 	default:
 		return false
 	}
@@ -63,6 +68,13 @@ func isRecoverableApprovalTask(task *types.Task) bool {
 	default:
 		return strings.Contains(strings.ToLower(task.FinalAnswer), "context canceled")
 	}
+}
+
+// legacyUserCancellation recognizes user-initiated API cancellation on rows
+// written before TerminationKind existed. Both API cancellation paths persist
+// ErrorCode "task_canceled" with a message ending in "via API.".
+func legacyUserCancellation(task *types.Task) bool {
+	return task.ErrorCode == "task_canceled" && strings.Contains(strings.ToLower(task.ErrorMessage), "via api")
 }
 
 // enforceApprovals gates every RiskLevelHigh action in the decision behind the

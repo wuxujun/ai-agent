@@ -75,7 +75,8 @@ func TestReleaseRequiresSameCommitQualityGate(t *testing.T) {
 			t.Fatalf("%s overrides default successful dependency gate", job)
 		}
 	}
-	for _, job := range []string{"test", "console-browser", "vulnerability-scan", "external-integration"} {
+	// The former single "test" job is split into lint, unit and race.
+	for _, job := range []string{"lint", "unit", "race", "config-and-secrets", "console-browser", "vulnerability-scan", "external-integration"} {
 		if _, ok := ci.Jobs[job]; !ok {
 			t.Fatalf("missing required quality job %s", job)
 		}

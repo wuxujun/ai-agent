@@ -425,6 +425,9 @@ func (c *Coordinator) runLegacyWorkflow(ctx context.Context, task *types.Task, t
 			workflow = WorkflowReviewed
 			ctx = withWorkflow(ctx, workflow)
 		}
+		if researchResult.Err == nil && task.Status == types.StatusFailed {
+			researchResult.Err = fmt.Errorf("research phase failed: %s", researchResult.Reason)
+		}
 		if researchResult.Err != nil {
 			task.Status = types.StatusFailed
 			span.RecordError(researchResult.Err)
@@ -472,6 +475,9 @@ func (c *Coordinator) runLegacyWorkflow(ctx context.Context, task *types.Task, t
 
 		// Adaptive Step Depth expansion: draft confidence is a generation-only
 		// signal and never becomes the published answer confidence.
+		if task.Status == types.StatusFailed {
+			break // never resurrect a failed task via adaptive depth
+		}
 		if draftConfidence == "low" && depthIterations < maxDepthIterations && task.ToolBudget > 0 && multiAgentToolStepCount(task) < task.MaxSteps && !tokenBudgetExhausted(task) {
 			depthIterations++
 			log.Info("Draft confidence is LOW (evidence is insufficient). Triggering adaptive step depth expansion", "task_id", task.ID, "iteration", depthIterations, "max_iterations", maxDepthIterations)
@@ -515,7 +521,9 @@ func (c *Coordinator) runLegacyWorkflow(ctx context.Context, task *types.Task, t
 				if replanErr != nil {
 					log.Error("Adaptive plan rejected by critic", "task_id", task.ID, "error", replanErr)
 					task.Status = types.StatusFailed
-					break
+					span.RecordError(replanErr)
+					span.SetStatus(codes.Error, "critic rejected adaptive plan")
+					return fmt.Errorf("critic rejected adaptive plan: %w", replanErr)
 				}
 			} else {
 				c.critiqueResearchPlan(replanCtx, task, newPlan)

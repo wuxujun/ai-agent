@@ -176,14 +176,16 @@ func doRAGRequest(ctx context.Context, ragURL, method, query, auth string, force
 		req.Header.Set("Authorization", authVal)
 	}
 
+	started := time.Now()
 	resp, err := doRAGHTTP(req)
 	if err != nil {
+		logRAGFailure(ctx, "third_party_rag", req.Method, req.URL.String(), started, err)
 		return nil, fmt.Errorf("HTTP request to third-party RAG failed: %w", err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		logRAGResponse(ctx, "third_party_rag", req.Method, req.URL.String(), resp.StatusCode, nil)
+		logRAGResponse(ctx, "third_party_rag", req.Method, req.URL.String(), started, resp.StatusCode, nil)
 		return nil, readRAGHTTPError(resp)
 	}
 
@@ -192,7 +194,7 @@ func doRAGRequest(ctx context.Context, ragURL, method, query, auth string, force
 		return nil, fmt.Errorf("failed to read response body: %w", err)
 	}
 
-	logRAGResponse(ctx, "third_party_rag", req.Method, req.URL.String(), resp.StatusCode, bodyBytes)
+	logRAGResponse(ctx, "third_party_rag", req.Method, req.URL.String(), started, resp.StatusCode, bodyBytes)
 
 	return parseRAGResponse(ctx, bodyBytes)
 }
@@ -467,13 +469,15 @@ func queryMCP(ctx context.Context, ragURL, auth, query string) ([]types.Memory, 
 
 	logRAGRequest(ctx, "mcp_sse_handshake", req.Method, req.URL.String(), nil)
 
+	started := time.Now()
 	resp, err := doRAGHTTP(req)
 	if err != nil {
+		logRAGFailure(ctx, "mcp_sse_handshake", req.Method, req.URL.String(), started, err)
 		return nil, err
 	}
 	defer resp.Body.Close()
 
-	logRAGResponse(ctx, "mcp_sse_handshake", req.Method, req.URL.String(), resp.StatusCode, nil)
+	logRAGResponse(ctx, "mcp_sse_handshake", req.Method, req.URL.String(), started, resp.StatusCode, nil)
 
 	// Capture initial session headers from GET response (e.g. Mcp-Session-Id, Cookie etc. are handled by CookieJar)
 	initialHeaders := make(map[string]string)
@@ -652,14 +656,16 @@ func sendJSONRPCWithHeaders(ctx context.Context, postURL, auth string, payload a
 
 	logRAGRequest(ctx, "mcp_jsonrpc", req.Method, req.URL.String(), jsonBytes)
 
+	started := time.Now()
 	resp, err := doRAGHTTP(req)
 	if err != nil {
+		logRAGFailure(ctx, "mcp_jsonrpc", req.Method, req.URL.String(), started, err)
 		return nil, err
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		logRAGResponse(ctx, "mcp_jsonrpc", req.Method, req.URL.String(), resp.StatusCode, nil)
+		logRAGResponse(ctx, "mcp_jsonrpc", req.Method, req.URL.String(), started, resp.StatusCode, nil)
 		return nil, readRAGHTTPError(resp)
 	}
 
@@ -686,9 +692,9 @@ func sendJSONRPCWithHeaders(ctx context.Context, postURL, auth string, payload a
 		}
 	}
 
-	logRAGResponse(ctx, "mcp_jsonrpc", req.Method, req.URL.String(), resp.StatusCode, rawBodyBytes)
+	logRAGResponse(ctx, "mcp_jsonrpc", req.Method, req.URL.String(), started, resp.StatusCode, rawBodyBytes)
 	if !bytes.Equal(rawBodyBytes, bodyBytes) {
-		logRAGResponse(ctx, "mcp_jsonrpc_parsed_sse_data", req.Method, req.URL.String(), resp.StatusCode, bodyBytes)
+		logRAGResponse(ctx, "mcp_jsonrpc_parsed_sse_data", req.Method, req.URL.String(), started, resp.StatusCode, bodyBytes)
 	}
 
 	if respTarget != nil {
@@ -712,9 +718,16 @@ func logRAGRequest(ctx context.Context, kind, method, targetURL string, body []b
 		"method", method, "origin", ragLogOrigin(targetURL), "body_len", len(body))
 }
 
-func logRAGResponse(ctx context.Context, kind, method, targetURL string, statusCode int, body []byte) {
+func logRAGResponse(ctx context.Context, kind, method, targetURL string, started time.Time, statusCode int, body []byte) {
 	log.Info("RAG response", "task_id", logger.TaskID(ctx), "kind", kind,
-		"method", method, "origin", ragLogOrigin(targetURL), "status", statusCode, "body_len", len(body))
+		"method", method, "origin", ragLogOrigin(targetURL), "status", statusCode, "body_len", len(body),
+		"duration_ms", time.Since(started).Milliseconds())
+}
+
+func logRAGFailure(ctx context.Context, kind, method, targetURL string, started time.Time, err error) {
+	log.Warn("RAG request failed", "task_id", logger.TaskID(ctx), "kind", kind,
+		"method", method, "origin", ragLogOrigin(targetURL),
+		"duration_ms", time.Since(started).Milliseconds(), "error", err)
 }
 
 func ragResponsePreview(body []byte, limit int) (string, bool) {

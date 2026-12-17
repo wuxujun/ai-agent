@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/wuxujun/ai-agent/internal/config"
 	"github.com/wuxujun/ai-agent/internal/policy"
 )
 
@@ -18,7 +17,7 @@ func (pm *PromptManager) doPromptRequest(req *http.Request) (*http.Response, err
 	base := pm.client
 	if base == nil {
 		base = publicPromptClient
-		if config.Get().Langfuse.AllowPrivateNetwork {
+		if promptConfig(req.Context()).AllowPrivateNetwork {
 			base = privatePromptClient
 		}
 	}
@@ -30,13 +29,15 @@ func (pm *PromptManager) doPromptRequest(req *http.Request) (*http.Response, err
 	return client.Do(req)
 }
 
+// MaxPromptBytes bounds the payloads handled by the Langfuse prompt client.
+const MaxPromptBytes = 1 << 20
+
 func decodePromptResponse(body io.Reader, dest any) error {
-	const maxPromptBytes = 1 << 20
-	data, err := io.ReadAll(io.LimitReader(body, maxPromptBytes+1))
+	data, err := io.ReadAll(io.LimitReader(body, MaxPromptBytes+1))
 	if err != nil {
 		return errors.New("read prompt response failed")
 	}
-	if len(data) > maxPromptBytes {
+	if len(data) > MaxPromptBytes {
 		return errors.New("prompt response exceeds size limit")
 	}
 	if err := json.Unmarshal(data, dest); err != nil {

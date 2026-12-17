@@ -1,0 +1,5 @@
+ok  	github.com/wuxujun/ai-agent/internal/api	24.594s
+ok  	github.com/wuxujun/ai-agent/internal/orchestrator	49.305s
+ok  	github.com/wuxujun/ai-agent/internal/multiagent	4.260s
+ok  	github.com/wuxujun/ai-agent/internal/store	87.701s
+ok  	github.com/wuxujun/ai-agent/internal/config	4.680s

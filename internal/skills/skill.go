@@ -141,21 +141,41 @@ func (r *Registry) Get(name string) (Skill, bool) {
 // progressive-disclosure step: full instructions are only paid for when the
 // planner actually loads the skill.
 func (r *Registry) Body(name string) (body string, resources []string, err error) {
+	_, body, resources, err = r.LoadSkill(name)
+	return body, resources, err
+}
+
+// LoadSkill reads SKILL.md from disk once and returns the up-to-date Skill
+// metadata (including AllowedTools from the same frontmatter), the Markdown
+// body, and bundled resource paths. It also refreshes the registry entry so
+// subsequent Get/List calls stay consistent with the loaded body.
+func (r *Registry) LoadSkill(name string) (skill Skill, body string, resources []string, err error) {
 	s, ok := r.Get(name)
 	if !ok {
-		return "", nil, fmt.Errorf("skills: unknown skill %q", name)
+		return Skill{}, "", nil, fmt.Errorf("skills: unknown skill %q", name)
 	}
 
 	raw, err := readSkillFile(s.Dir, "SKILL.md", MaxFileBytes)
 	if err != nil {
-		return "", nil, fmt.Errorf("skills: read body for %q: %w", name, err)
+		return Skill{}, "", nil, fmt.Errorf("skills: read body for %q: %w", name, err)
 	}
-	if meta, ok := parseFrontmatter(string(raw)); !ok || meta.Name != name {
-		return "", nil, fmt.Errorf("skills: invalid frontmatter")
+	meta, ok := parseFrontmatter(string(raw))
+	if !ok || meta.Name != name {
+		return Skill{}, "", nil, fmt.Errorf("skills: invalid frontmatter")
 	}
 	body = stripFrontmatter(string(raw))
 	if len(body) > MaxBodyBytes {
-		return "", nil, fmt.Errorf("skills: body exceeds %d bytes", MaxBodyBytes)
+		return Skill{}, "", nil, fmt.Errorf("skills: body exceeds %d bytes", MaxBodyBytes)
+	}
+	if utf8.RuneCountInString(meta.Description) > 1024 {
+		meta.Description = string([]rune(meta.Description)[:1024])
+	}
+	fresh := Skill{
+		Name:         meta.Name,
+		Description:  meta.Description,
+		AllowedTools: slices.Clone(meta.AllowedTools),
+		Dir:          s.Dir,
+		bodyPath:     s.bodyPath,
 	}
 	// WalkDir does not follow symlinks. Prune hidden and deep directories.
 	err = filepath.WalkDir(s.Dir, func(path string, d os.DirEntry, walkErr error) error {
@@ -195,10 +215,19 @@ func (r *Registry) Body(name string) (body string, resources []string, err error
 		return nil
 	})
 	if err != nil {
-		return "", nil, fmt.Errorf("skills: enumerate resources failed")
+		return Skill{}, "", nil, fmt.Errorf("skills: enumerate resources failed")
 	}
 	sort.Strings(resources)
-	return body, resources, nil
+
+	r.mu.Lock()
+	if _, exists := r.items[name]; exists {
+		stored := fresh
+		stored.AllowedTools = slices.Clone(fresh.AllowedTools)
+		r.items[name] = stored
+	}
+	r.mu.Unlock()
+
+	return fresh, body, resources, nil
 }
 
 // PromptSection renders the installed skills as a prompt fragment for the

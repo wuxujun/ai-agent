@@ -127,6 +127,7 @@ func RegisterRoutes(r *gin.Engine, st store.Store, eng *orchestrator.Engine, mc 
 	api := r.Group("/api")
 	api.Use(ConsoleSessionMiddleware())
 	api.Use(AuthMiddleware())
+	api.POST("/ask", h.ask)
 	api.GET("/retention/tasks", AdminMiddleware(), h.listRetentionAssessments)
 	api.GET("/retention/tasks/:id/export", AdminMiddleware(), h.exportTask)
 	api.POST("/retention/imports/verify", AdminMiddleware(), h.verifyTaskRestore)
@@ -188,6 +189,10 @@ func RegisterRoutes(r *gin.Engine, st store.Store, eng *orchestrator.Engine, mc 
 	api.POST("/config/reload", AdminMiddleware(), h.reloadConfig)
 	api.POST("/prompt/init", AdminMiddleware(), h.initPrompts)
 	api.POST("/tenant/prompt/init", h.initTenantPrompts)
+	api.GET("/tenant/prompt/status", h.getTenantPromptStatus)
+	api.GET("/tenant/prompts", h.listTenantPrompts)
+	api.GET("/tenant/prompts/detail", h.getTenantPromptDetail)
+	api.PATCH("/tenant/prompts/detail", h.saveTenantPromptBody)
 
 	r.GET("/ping", func(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"message": "pong"})

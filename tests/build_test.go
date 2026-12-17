@@ -1,6 +1,9 @@
 package tests
 
 import (
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,16 +16,19 @@ func TestBuildScriptOutput(t *testing.T) {
 		t.Skip("build.sh requires bash")
 	}
 	for _, tc := range []struct {
-		name     string
-		existing string
-		platform string
-		wantErr  string
+		name        string
+		existing    string
+		platform    string
+		unversioned bool
+		wantErr     string
 	}{
 		{name: "new output"},
 		{name: "existing output", existing: "."},
 		{name: "other version", existing: "ai-agent-1.0.1-linux-amd64.tar.gz"},
+		{name: "stable asset name", unversioned: true},
 		{name: "version directory", existing: "ai-agent-1.0.2-linux-amd64/", wantErr: "版本包"},
 		{name: "linux archive", existing: "ai-agent-1.0.2-linux-amd64.tar.gz", wantErr: "版本包"},
+		{name: "checksum", existing: "ai-agent-1.0.2-linux-amd64.tar.gz.sha256", wantErr: "版本包"},
 		{name: "windows archive", existing: "ai-agent-1.0.2-windows-amd64.zip", platform: "windows/amd64", wantErr: "版本包"},
 		{name: "later platform conflict", existing: "ai-agent-1.0.2-windows-amd64.zip", platform: "linux/amd64,windows/amd64", wantErr: "版本包"},
 		{name: "dangling archive symlink", existing: "symlink", wantErr: "版本包"},
@@ -47,10 +53,18 @@ func TestBuildScriptOutput(t *testing.T) {
 				t.Fatal(err)
 			}
 			write(filepath.Join(root, "build.sh"), string(script), 0755)
-			write(filepath.Join(root, "config.yaml"), "config fixture", 0644)
-			write(filepath.Join(root, "teams.yaml"), "teams fixture", 0644)
-			mkdir(filepath.Join(root, "skills"))
-			write(filepath.Join(root, "skills", "fixture.md"), "skill fixture", 0644)
+			for _, asset := range []string{
+				"config.yaml", "teams.yaml", "docs/release-install-zh.md",
+				"deploy/systemd/ai-agent.env.example", "deploy/systemd/ai-agent.service",
+				"deploy/systemd/config.single-node.example.yaml",
+				"deploy/security/config.production.example.yaml",
+				"skills/code-review/SKILL.md", "skills/local-rag-file-search/SKILL.md",
+				"skills/code-review/.env", ".env", "data/agent.db",
+			} {
+				path := filepath.Join(root, asset)
+				mkdir(filepath.Dir(path))
+				write(path, "fixture", 0644)
+			}
 			bin := filepath.Join(root, "bin")
 			mkdir(bin)
 			// Fake only compilation; exercise the real script and tar packaging.
@@ -58,6 +72,10 @@ func TestBuildScriptOutput(t *testing.T) {
 set -eu
 if [[ "$*" == "tool dist list" ]]; then
   printf 'linux/amd64\nwindows/amd64\n'
+  exit 0
+fi
+if [[ "$*" == "env GOVERSION" ]]; then
+  printf 'go1.26.11\n'
   exit 0
 fi
 touch "$BUILD_TEST_MARKER"
@@ -94,7 +112,13 @@ exit 1
 				platform = "linux/amd64"
 			}
 			marker := filepath.Join(root, "compiled")
-			cmd := exec.Command("bash", "build.sh", platform, "-v", "1.0.2", "-o", "dist/linux")
+			args := []string{"build.sh", platform, "-v", "1.0.2", "-o", "dist/linux"}
+			packageName := "ai-agent-1.0.2-linux-amd64"
+			if tc.unversioned {
+				args = append(args, "--unversioned")
+				packageName = "ai-agent-linux-amd64"
+			}
+			cmd := exec.Command("bash", args...)
 			cmd.Dir = root
 			cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "BUILD_TEST_MARKER="+marker)
 			got, err := cmd.CombinedOutput()
@@ -116,9 +140,40 @@ exit 1
 			if err != nil {
 				t.Fatalf("build failed: %v\n%s", err, got)
 			}
-			archive := filepath.Join(output, "ai-agent-1.0.2-linux-amd64.tar.gz")
-			if info, err := os.Stat(archive); err != nil || info.Size() == 0 {
+			archive := filepath.Join(output, packageName+".tar.gz")
+			contents, err := os.ReadFile(archive)
+			if err != nil || len(contents) == 0 {
 				t.Fatalf("missing or empty archive: %v", err)
+			}
+			checksum, err := os.ReadFile(archive + ".sha256")
+			if want := fmt.Sprintf("%x  %s\n", sha256.Sum256(contents), filepath.Base(archive)); err != nil || string(checksum) != want {
+				t.Fatalf("checksum = %q, %v; want %q", checksum, err, want)
+			}
+			entries, err := exec.Command("tar", "-tzf", archive).Output()
+			if err != nil {
+				t.Fatal(err)
+			}
+			packaged := "\n" + string(entries)
+			for _, asset := range []string{"server", "ai-agent.service", "ai-agent.env.example", "release-install-zh.md", "config.production.example.yaml", "skills/code-review/SKILL.md"} {
+				if !strings.Contains(packaged, "\n"+packageName+"/"+asset+"\n") {
+					t.Errorf("archive is missing %s", asset)
+				}
+			}
+			for _, localFile := range []string{".env", "skills/code-review/.env", "data/agent.db"} {
+				if strings.Contains(packaged, "\n"+packageName+"/"+localFile+"\n") {
+					t.Errorf("archive contains local file %s", localFile)
+				}
+			}
+			manifest, err := os.ReadFile(filepath.Join(output, packageName, "build-provenance.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var provenance struct {
+				Version  string `json:"version"`
+				Platform string `json:"platform"`
+			}
+			if err := json.Unmarshal(manifest, &provenance); err != nil || provenance.Version != "1.0.2" || provenance.Platform != platform {
+				t.Fatalf("unexpected provenance %s: %v", manifest, err)
 			}
 			if tc.existing != "" && tc.existing != "." {
 				contents, err := os.ReadFile(filepath.Join(output, tc.existing))

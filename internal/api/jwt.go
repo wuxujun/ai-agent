@@ -18,6 +18,7 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/wuxujun/ai-agent/internal/config"
+	"github.com/wuxujun/ai-agent/internal/logger"
 	"github.com/wuxujun/ai-agent/internal/policy"
 )
 
@@ -41,6 +42,18 @@ type jwtVerifier struct {
 	keys        map[string]cachedJWTKey
 	expiresAt   time.Time
 	refreshedAt time.Time
+	// inflight is non-nil while one goroutine fetches JWKS outside mu. Other
+	// callers that need fresh keys wait on it instead of starting a second
+	// fetch; callers whose cached keys are still valid never wait.
+	inflight *jwksFetch
+	// fetchKeysFunc overrides the network fetch in tests.
+	fetchKeysFunc func(context.Context) (map[string]cachedJWTKey, error)
+}
+
+type jwksFetch struct {
+	done chan struct{}
+	keys map[string]cachedJWTKey
+	err  error
 }
 
 var jwtVerifierState struct {
@@ -89,6 +102,7 @@ func (v *jwtVerifier) verify(ctx context.Context, rawToken string) (string, erro
 		return v.keyFor(ctx, token)
 	}, options...)
 	if err != nil || token == nil || !token.Valid {
+		logJWTRejected(ctx, v.config, rawToken, err)
 		return "", errors.New("JWT validation failed")
 	}
 	tenantID, ok := claims[strings.TrimSpace(v.config.TenantClaim)].(string)
@@ -140,23 +154,57 @@ func selectJWTKey(keys map[string]cachedJWTKey, kid string) (cachedJWTKey, bool)
 
 func (v *jwtVerifier) cachedKeys(ctx context.Context, forceRefresh bool) (map[string]cachedJWTKey, error) {
 	v.mu.Lock()
-	defer v.mu.Unlock()
 	if !forceRefresh && len(v.keys) > 0 && time.Now().Before(v.expiresAt) {
-		return v.keys, nil
+		keys := v.keys
+		v.mu.Unlock()
+		return keys, nil
 	}
 	// Unknown-kid requests are unauthenticated input. Bound forced refreshes so
 	// an attacker cannot turn arbitrary JWT headers into a JWKS request flood.
 	if forceRefresh && len(v.keys) > 0 && time.Since(v.refreshedAt) < minJWKSRefreshInterval {
-		return v.keys, nil
+		keys := v.keys
+		v.mu.Unlock()
+		return keys, nil
 	}
-	keys, err := v.fetchKeys(ctx)
-	if err != nil {
-		return nil, err
+	fetch := v.inflight
+	leader := fetch == nil
+	if leader {
+		fetch = &jwksFetch{done: make(chan struct{})}
+		v.inflight = fetch
 	}
-	v.keys = keys
-	v.refreshedAt = time.Now()
-	v.expiresAt = v.refreshedAt.Add(time.Duration(v.config.JWKSCacheTTLSeconds) * time.Second)
-	return v.keys, nil
+	v.mu.Unlock()
+
+	if leader {
+		// The network call runs without holding mu, so requests with valid
+		// cached keys are not blocked by a slow JWKS endpoint. The shared fetch
+		// is detached from this request so one client's cancellation cannot
+		// fail every waiter; fetchKeys applies its own timeout.
+		fetcher := v.fetchKeys
+		if v.fetchKeysFunc != nil {
+			fetcher = v.fetchKeysFunc
+		}
+		keys, err := fetcher(context.WithoutCancel(ctx))
+		v.mu.Lock()
+		if err == nil {
+			v.keys = keys
+			v.refreshedAt = time.Now()
+			v.expiresAt = v.refreshedAt.Add(time.Duration(v.config.JWKSCacheTTLSeconds) * time.Second)
+		}
+		fetch.keys, fetch.err = keys, err
+		v.inflight = nil
+		v.mu.Unlock()
+		close(fetch.done)
+	} else {
+		select {
+		case <-fetch.done:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	if fetch.err != nil {
+		return nil, fetch.err
+	}
+	return fetch.keys, nil
 }
 
 func (v *jwtVerifier) fetchKeys(ctx context.Context) (map[string]cachedJWTKey, error) {
@@ -254,4 +302,51 @@ func rsaPublicKey(encodedModulus, encodedExponent string) (*rsa.PublicKey, error
 		return nil, errors.New("RSA signing key must be at least 2048 bits")
 	}
 	return &rsa.PublicKey{N: modulus, E: exponent}, nil
+}
+
+// logJWTRejected explains why a bearer JWT was rejected. The caller still
+// returns a generic error to the client; only non-secret header and claim
+// fields (alg, kid, iss, aud, exp) are logged, never the token or signature.
+func logJWTRejected(ctx context.Context, cfg config.APIJWTConfig, rawToken string, err error) {
+	reason := "invalid"
+	switch {
+	case err == nil:
+	case errors.Is(err, jwt.ErrTokenMalformed):
+		reason = "malformed"
+	case errors.Is(err, jwt.ErrTokenExpired):
+		reason = "expired"
+	case errors.Is(err, jwt.ErrTokenNotValidYet), errors.Is(err, jwt.ErrTokenUsedBeforeIssued):
+		reason = "not_valid_yet"
+	case errors.Is(err, jwt.ErrTokenInvalidIssuer):
+		reason = "issuer_mismatch"
+	case errors.Is(err, jwt.ErrTokenInvalidAudience):
+		reason = "audience_mismatch"
+	case errors.Is(err, jwt.ErrTokenRequiredClaimMissing):
+		reason = "required_claim_missing"
+	case errors.Is(err, jwt.ErrTokenSignatureInvalid):
+		reason = "signature_invalid"
+	case errors.Is(err, jwt.ErrTokenUnverifiable):
+		reason = "unverifiable" // key lookup, JWKS fetch or algorithm problem
+	}
+	attrs := []any{
+		"task_id", logger.TaskID(ctx),
+		"reason", reason,
+		"expected_issuer", strings.TrimSpace(cfg.Issuer),
+		"expected_audience", strings.TrimSpace(cfg.Audience),
+		"allowed_algorithms", cfg.AllowedAlgorithms,
+	}
+	claims := jwt.MapClaims{}
+	if parsed, _, parseErr := jwt.NewParser().ParseUnverified(rawToken, claims); parseErr == nil {
+		kid, _ := parsed.Header["kid"].(string)
+		attrs = append(attrs, "alg", parsed.Method.Alg(), "kid", kid, "iss", claims["iss"], "aud", claims["aud"])
+		if exp, expErr := claims.GetExpirationTime(); expErr == nil && exp != nil {
+			attrs = append(attrs, "exp", exp.UTC().Format(time.RFC3339))
+		}
+		_, hasTenant := claims[strings.TrimSpace(cfg.TenantClaim)]
+		attrs = append(attrs, "tenant_claim", cfg.TenantClaim, "has_tenant_claim", hasTenant)
+	}
+	if err != nil {
+		attrs = append(attrs, "error", err)
+	}
+	log.Warn("jwt rejected", attrs...)
 }

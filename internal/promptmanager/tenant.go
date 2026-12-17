@@ -10,6 +10,26 @@ import (
 	"github.com/wuxujun/ai-agent/internal/config"
 )
 
+type managementConfigKey struct{}
+
+// WithManagementConfig keeps a management request on one Langfuse project
+// even when server configuration is reloaded in the middle of the request.
+func WithManagementConfig(ctx context.Context, cfg config.LangfuseConfig) context.Context {
+	return context.WithValue(ctx, managementConfigKey{}, cfg)
+}
+
+func hasManagementConfig(ctx context.Context) bool {
+	_, ok := ctx.Value(managementConfigKey{}).(config.LangfuseConfig)
+	return ok
+}
+
+func promptConfig(ctx context.Context) config.LangfuseConfig {
+	if cfg, ok := ctx.Value(managementConfigKey{}).(config.LangfuseConfig); ok {
+		return cfg
+	}
+	return config.Get().Langfuse
+}
+
 type tenantPromptScopeKey struct{}
 
 // WithTenantScope binds prompt selection to the task's persisted tenant, never

@@ -261,7 +261,7 @@ brain-compile rollback --tenant tenant-a --project atlas --snapshot snap-0 --exp
 
 ### 前置条件
 
-- Go 1.26.9 及以上版本（本地、CI 和发布构建以 `go.mod` 中的最低版本为基准）
+- Go 版本以 [`go.mod`](go.mod) 为准
 - 可选：`ripgrep`（`rg`）和 `find` 命令，用于本地文件工具
 - 可选：本地运行 OTel Collector / Jaeger，监听 `127.0.0.1:4318`
 
@@ -287,6 +287,8 @@ go run ./cmd/server
 go build -o server ./cmd/server
 ./server
 ```
+
+五平台发布包、校验、Linux systemd 安装与升级步骤见 [打包与安装手册](docs/release-install-zh.md)。
 
 ### 运行测试
 

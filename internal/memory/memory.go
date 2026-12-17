@@ -78,6 +78,12 @@ func SummarizeTask(task *types.Task) string {
 	return strings.Join(findings, "\n")
 }
 
+// EmbeddingText is the exact text embedded for a memory. Rebuilds must use
+// it so re-embedded vectors match newly created ones.
+func EmbeddingText(goal, findings, answer string) string {
+	return fmt.Sprintf("Goal: %s\nFindings: %s\nAnswer: %s", goal, findings, answer)
+}
+
 // CreateMemoryFromTask constructs a types.Memory object from a completed task.
 // It generates a vector embedding of the goal and populates the timestamp.
 func CreateMemoryFromTask(ctx context.Context, task *types.Task) (*types.Memory, error) {
@@ -86,7 +92,7 @@ func CreateMemoryFromTask(ctx context.Context, task *types.Task) (*types.Memory,
 
 	// Combine goal and findings to create a rich text for embedding.
 	// This helps with retrieving relevant memories based on both task goals and observations.
-	richText := fmt.Sprintf("Goal: %s\nFindings: %s\nAnswer: %s", task.Goal, findings, task.FinalAnswer)
+	richText := EmbeddingText(task.Goal, findings, task.FinalAnswer)
 
 	emb, err := GetEmbedding(ctx, richText)
 	if err != nil {

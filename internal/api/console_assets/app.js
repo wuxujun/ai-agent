@@ -12,7 +12,7 @@
     traceSearch: "", traceErrors: false, traceRole: "", currentTaskID: "",
     traceExpanded: new Set(), traceInnerScroll: new Map(), taskDetailRequest: 0, taskDetailLoading: false,
     approvalStatus: "pending", approvalCursor: "", approvalHistory: [],
-    promptInitPending: false,
+    promptInitPending: false, promptInitMessage: "", promptStatus: null, promptStatusRequest: 0,
   };
 
   function el(tag, className = "", value = "") {
@@ -49,6 +49,7 @@
   }
 
   async function api(path, options = {}) {
+    const session = state.session;
     const method = options.method || "GET";
     const headers = { ...(options.headers || {}) };
     if (options.body !== undefined) headers["Content-Type"] = "application/json";
@@ -69,9 +70,12 @@
     let data = null;
     try { data = raw ? JSON.parse(raw) : null; } catch { /* Keep status when a proxy returns non-JSON. */ }
     if (!response.ok) {
-      if (response.status === 401 && path !== "/console/session") showLogin();
+      if (response.status === 401 && path !== "/console/session" && state.session === session) showLogin();
       const error = new Error(data?.error || `请求失败（HTTP ${response.status}）`);
       error.status = response.status;
+      error.code = data?.code;
+      error.state = data?.state;
+      error.processed = data?.processed;
       throw error;
     }
     return data;
@@ -91,7 +95,10 @@
   function setAccount() {
     account.replaceChildren();
     nav.hidden = !state.session;
-    if (!state.session) return;
+    if (!state.session) {
+      updatePromptControls();
+      return;
+    }
     const navigation = el("div", "account-menu");
     const panel = el("div", "account-menu-panel");
     panel.id = "account-navigation";
@@ -102,7 +109,9 @@
     });
     toggle.setAttribute("aria-expanded", "false");
     toggle.setAttribute("aria-controls", panel.id);
-    append(panel,link("会话模式", "/web/"), link("任务管理", "#/tasks"), link("审批待办", "#/approvals"), link("新建任务", "#/tasks/new"));
+    const promptLink = link("Prompt 管理", "#/prompts");
+    promptLink.id = "account-prompt-link";
+    append(panel, link("会话模式", "/web/"), link("任务管理", "#/tasks"), link("审批待办", "#/approvals"), promptLink, link("新建任务", "#/tasks/new"));
     panel.addEventListener("click", event => {
       if (event.target.closest("a")) closeAccountNavigation();
     });
@@ -112,6 +121,44 @@
       state.session = null;
       showLogin();
     }));
+    updatePromptControls();
+  }
+
+  function updatePromptControls() {
+    const enabled = Boolean(state.session && state.promptStatus?.enabled);
+    nav.querySelector('[data-nav="prompts"]').hidden = !enabled;
+    for (const id of ["account-prompt-link", "settings-prompt-link"]) {
+      const promptLink = document.getElementById(id);
+      if (promptLink) promptLink.hidden = !enabled;
+    }
+    const statusNode = document.getElementById("tenant-prompt-status");
+    if (!statusNode) return;
+    const status = state.promptStatus;
+    const messages = {
+      not_initialized: "当前租户尚未初始化。",
+      no_team_prompts: "当前租户可用的 Team 中没有已命名的 Prompt。",
+      langfuse_unavailable: "Langfuse 尚未启用或配置不可用。",
+      team_configuration_unavailable: "当前 Team 配置不可用。",
+      state_unavailable: "暂时无法读取初始化状态。",
+    };
+    statusNode.textContent = enabled
+      ? `已开通 · 上次完成于 ${formatTime(status.initialized_at)} · 已处理 ${status.processed} 个 Prompt`
+      : messages[status?.state] || "正在检查初始化状态…";
+  }
+
+  async function refreshPromptStatus() {
+    const session = state.session;
+    if (!session) return;
+    const request = ++state.promptStatusRequest;
+    let status;
+    try {
+      status = await api("/api/tenant/prompt/status");
+    } catch (error) {
+      status = { enabled: false, state: error.state || "state_unavailable" };
+    }
+    if (state.session !== session || request !== state.promptStatusRequest) return;
+    state.promptStatus = status;
+    updatePromptControls();
   }
 
   function closeAccountNavigation({ restoreFocus = false } = {}) {
@@ -163,41 +210,57 @@
     preferences.append(form);
     const prompts = section("租户 Prompt Team 初始化");
     prompts.append(el("p", "subtle", "为当前租户获准使用的 Team 创建独立 Prompt 副本，后续任务优先使用租户副本。仅创建缺失内容，保留已有租户 Prompt。需要启用 Langfuse Prompt 管理。"));
+    const statusNode = el("p", "subtle");
+    statusNode.id = "tenant-prompt-status";
     const result = el("p", "subtle");
+    result.id = "tenant-prompt-init-result";
     result.setAttribute("role", "status");
-    result.hidden = true;
+    result.textContent = state.promptInitMessage;
+    result.hidden = !state.promptInitMessage;
+    const open = link("打开 Prompt 管理", "#/prompts", "button");
+    open.id = "settings-prompt-link";
     const initialize = button(state.promptInitPending ? "初始化中…" : "初始化 Prompt Team", "primary", async () => {
       if (state.promptInitPending) return;
+      const session = state.session;
       state.promptInitPending = true;
       initialize.disabled = true;
       initialize.textContent = "初始化中…";
       result.hidden = false;
-      result.textContent = "正在初始化，请稍候…";
-      const renderID = state.renderID;
+      state.promptInitMessage = result.textContent = "正在初始化，请稍候…";
       try {
         const summary = await api("/api/tenant/prompt/init", { method: "POST", body: {} });
-        if (renderID !== state.renderID) return;
-        result.textContent = `初始化完成：已处理 ${summary.processed} 个 Prompt，已有 ${summary.existing} 个，新建 ${summary.created} 个。`;
+        if (state.session !== session) return;
+        state.promptInitMessage = `初始化完成：已处理 ${summary.processed} 个 Prompt，已有 ${summary.existing} 个，新建 ${summary.created} 个。`;
       } catch (error) {
-        if (renderID !== state.renderID) return;
-        result.textContent = `初始化失败：${error.message}`;
+        if (state.session !== session) return;
+        const counts = Number.isInteger(error.processed) ? `（已处理 ${error.processed} 个 Prompt）` : "";
+        state.promptInitMessage = `初始化失败：${error.message}${counts}`;
       } finally {
-        state.promptInitPending = false;
-        // Returning to settings during a request creates a new button.
-        const current = document.getElementById("initialize-team-prompts");
-        if (current) { current.disabled = false; current.textContent = "初始化 Prompt Team"; }
+        if (state.session === session) {
+          state.promptInitPending = false;
+          const current = document.getElementById("initialize-team-prompts");
+          const currentResult = document.getElementById("tenant-prompt-init-result");
+          if (current) { current.disabled = false; current.textContent = "初始化 Prompt Team"; }
+          if (currentResult) { currentResult.hidden = false; currentResult.textContent = state.promptInitMessage; }
+          void refreshPromptStatus();
+        }
       }
     });
     initialize.id = "initialize-team-prompts";
     initialize.disabled = state.promptInitPending;
-    append(prompts, initialize, result);
+    append(prompts, statusNode, append(el("div", "actions"), initialize, open), result);
     view.append(session, preferences, prompts);
+    updatePromptControls();
+    void refreshPromptStatus();
   }
 
   function showLogin() {
     state.renderID++;
     stopLive();
     state.session = null;
+    state.promptStatus = null;
+    state.promptInitPending = false;
+    state.promptInitMessage = "";
     setAccount();
     const card = el("section", "card login");
     append(card, el("p", "eyebrow", "Secure access"), el("h1", "", "登录工作台"),
@@ -221,6 +284,7 @@
         input.value = "";
         state.session = session;
         setAccount();
+        void refreshPromptStatus();
         if (!location.hash) location.hash = `#${defaultRoute()}`;
         await renderRoute({ focusContent: true });
       } catch (error) {
@@ -251,7 +315,7 @@
   function pageHead(kicker, title, actions = []) {
     const head = el("div", "page-head");
     const titleWrap = el("div");
-    append(titleWrap, el("p", "eyebrow", kicker), el("h1", "", title));
+    append(titleWrap, kicker && el("p", "eyebrow", kicker), el("h1", "", title));
     append(head, titleWrap, append(el("div", "actions"), ...actions));
     return head;
   }
@@ -910,6 +974,279 @@
     } catch (error) { if (id === state.renderID) view.replaceChildren(empty("审批加载失败", error.message)); }
   }
 
+  function promptRoute(params = new URLSearchParams()) {
+    const query = params.toString();
+    return query ? `#/prompts?${query}` : "#/prompts";
+  }
+
+  function promptLabels(labels) {
+    const badges = el("div", "actions");
+    if (!labels?.length) badges.append(el("span", "subtle", "—"));
+    for (const label of labels || []) badges.append(el("span", "badge", label));
+    return badges;
+  }
+
+  function promptBindings(bindings, selectors = false) {
+    const list = el("ul", "prompt-bindings");
+    for (const binding of bindings) {
+      const selector = binding.selector.version
+        ? `版本 ${binding.selector.version}` : `标签 ${binding.selector.label}`;
+      list.append(el("li", "", `${binding.team} / ${binding.role}${selectors ? ` · ${selector}` : ""}`));
+    }
+    return list;
+  }
+
+  function showPromptError(error) {
+    if (error.status === 403 || error.status === 503) {
+      void refreshPromptStatus();
+      const message = error.code === "prompt_management_not_initialized"
+        ? "请在设置中完成当前租户的 Prompt Team 初始化。"
+        : "请在设置中查看当前租户的 Prompt 管理状态。";
+      view.append(append(empty("Prompt 管理当前不可用", message), link("前往设置", "#/settings", "button")));
+      return;
+    }
+    const message = error.status === 404 ? "Prompt 或所选版本已不可用。" : error.message;
+    view.append(append(empty("Prompt 加载失败", message), button("重试", "", () => renderRoute())));
+  }
+
+  async function renderPromptList(id, params) {
+    view.replaceChildren(pageHead("", "Prompt 管理", [button("刷新", "", () => renderRoute())]));
+    try {
+      const query = new URLSearchParams();
+      for (const key of ["team", "q", "page"]) {
+        if (params.get(key)) query.set(key, params.get(key));
+      }
+      const data = await api(`/api/tenant/prompts?${query}`);
+      if (id !== state.renderID) return;
+      const filters = el("form", "toolbar");
+      const team = el("select");
+      team.setAttribute("aria-label", "筛选 Team");
+      const all = el("option", "", "全部 Team");
+      all.value = "";
+      team.append(all);
+      for (const name of data.teams) team.append(el("option", "", name));
+      team.value = query.get("team") || "";
+      if (team.selectedIndex < 0) team.value = "";
+      const search = el("input");
+      search.type = "search";
+      search.placeholder = "搜索 Prompt 名称";
+      search.setAttribute("aria-label", "搜索 Prompt 名称");
+      search.value = query.get("q") || "";
+      const submit = el("button", "button", "筛选");
+      submit.type = "submit";
+      filters.addEventListener("submit", event => {
+        event.preventDefault();
+        const next = new URLSearchParams();
+        if (team.value) next.set("team", team.value);
+        if (search.value.trim()) next.set("q", search.value.trim());
+        if (location.hash !== promptRoute(next)) location.hash = promptRoute(next);
+      });
+      append(filters, team, search, submit);
+      view.append(filters);
+      if (!data.items.length) {
+        view.append(empty("没有匹配的 Prompt", "可调整名称或 Team 筛选条件。"));
+        return;
+      }
+      const table = el("table");
+      const heading = el("tr");
+      for (const name of ["名称", "Team / 角色", "最新版本", "标签"]) heading.append(el("th", "", name));
+      table.append(append(el("thead"), heading));
+      const rows = el("tbody");
+      for (const item of data.items) {
+        const name = item.missing ? el("span", "mono", item.name)
+          : link(item.name, promptRoute(new URLSearchParams({ name: item.name })), "mono");
+        const version = item.missing ? "Prompt 缺失" : `v${item.latest_version}`;
+        rows.append(append(el("tr"), append(el("td"), name), append(el("td"), promptBindings(item.bindings)),
+          el("td", "", version), append(el("td"), promptLabels(item.labels))));
+      }
+      table.append(rows);
+      view.append(append(el("section", "card table-wrap"), table));
+      const pagination = el("div", "pagination");
+      const pageLink = (title, page, unavailable) => {
+        if (unavailable) {
+          const control = button(title, "", () => {});
+          control.disabled = true;
+          return control;
+        }
+        const target = new URLSearchParams(query);
+        target.set("page", page);
+        return link(title, promptRoute(target), "button");
+      };
+      append(pagination, pageLink("上一页", data.page - 1, data.page <= 1),
+        el("span", "subtle", `第 ${data.page} / ${data.pages} 页 · 共 ${data.total} 个 Prompt`),
+        pageLink("下一页", data.page + 1, data.page >= data.pages));
+      view.append(pagination);
+    } catch (error) {
+      if (id === state.renderID) showPromptError(error);
+    }
+  }
+
+  function renderPromptBody(container, prompt, editing = false) {
+    const fields = [];
+    const renderText = (label, value) => {
+      if (!editing) {
+        container.append(el("pre", "preview", value));
+        return;
+      }
+      const input = el("textarea", "mono");
+      input.rows = prompt.type === "text" ? 12 : 5;
+      input.value = value;
+      input.spellcheck = false;
+      fields.push({ input, original: value, initial: input.value });
+      container.append(append(el("label", "field"), el("span", "", label), input));
+    };
+    if (prompt.type === "text") {
+      renderText("Prompt 正文", prompt.prompt);
+    } else {
+      prompt.prompt.forEach((message, index) => {
+        if (message.type === "placeholder") {
+          append(container, el("h3", "", "占位符"), el("pre", "preview", message.name));
+        } else if (typeof message.content === "string") {
+          const role = message.role || "消息";
+          if (!editing) container.append(el("h3", "", role));
+          renderText(`消息 ${index + 1} · ${role}`, message.content);
+        }
+      });
+    }
+    return fields;
+  }
+
+  function editPromptBody(content, { prompt, bindings, endpoint, latestRoute, isCurrent, cancel, saved }) {
+    const form = el("form");
+    const notice = el("p", "subtle", `正在编辑 v${prompt.version}。保存后生成一个新版本，现有发布标签继续指向原版本。`);
+    form.append(notice);
+    if (bindings.some(binding => binding.selector.label === "latest")) {
+      form.append(el("p", "subtle", "有 Team 使用 latest 标签，后续任务可读取新版本。"));
+    }
+    const fields = renderPromptBody(form, prompt, true);
+    const status = el("p", "error-banner");
+    status.hidden = true;
+    status.setAttribute("role", "alert");
+    const latestLink = link("在新标签页查看最新版本", latestRoute, "button");
+    latestLink.target = "_blank";
+    latestLink.rel = "noopener";
+    latestLink.hidden = true;
+    const save = el("button", "button primary", "保存新版本");
+    save.type = "submit";
+    const cancelEdit = button("取消", "", cancel);
+    let saving = false;
+    let versionConflict = false;
+    const updateSave = () => {
+      save.disabled = saving || versionConflict || !fields.some(({ input, initial }) => input.value !== initial);
+    };
+    form.addEventListener("input", updateSave);
+    updateSave();
+    form.addEventListener("submit", async event => {
+      event.preventDefault();
+      if (save.disabled) return;
+      const values = fields.map(({ input, original, initial }) => input.value === initial ? original : input.value);
+      for (const { input } of fields) input.readOnly = true;
+      saving = true;
+      updateSave();
+      cancelEdit.disabled = true;
+      save.textContent = "保存中…";
+      status.hidden = true;
+      latestLink.hidden = true;
+      try {
+        const result = await api(endpoint, {
+          method: "PATCH", body: { base_version: prompt.version, prompt: prompt.type === "text" ? values[0] : values },
+        });
+        if (isCurrent()) saved(result);
+      } catch (error) {
+        if (!isCurrent()) return;
+        versionConflict = error.code === "prompt_version_conflict";
+        const editErrors = {
+          prompt_version_conflict: "已有更新的版本，草稿已保留。请查看最新版本并核对差异。",
+          prompt_reference_edit: "请保留或移除已有的 Langfuse Prompt 引用。新增或更改引用需在 Langfuse 中操作。",
+          prompt_empty_body: "请至少填写一处 Prompt 正文。",
+        };
+        status.textContent = editErrors[error.code] || `保存失败：${error.message}。草稿已保留。`;
+        status.hidden = false;
+        latestLink.hidden = !(versionConflict || !error.status || error.status >= 500);
+      } finally {
+        for (const { input } of fields) input.readOnly = false;
+        saving = false;
+        updateSave();
+        cancelEdit.disabled = false;
+        save.textContent = "保存新版本";
+      }
+    });
+    append(form, status, append(el("div", "actions"), save, cancelEdit, latestLink));
+    content.replaceChildren(el("h2", "", "编辑 Prompt 正文"), form);
+    fields[0]?.input.focus();
+  }
+
+  async function renderPromptDetail(id, params) {
+    const back = link("← 返回 Prompt 管理", "#/prompts", "crumb");
+    const name = params.get("name");
+    const refresh = button("刷新", "", () => renderRoute());
+    view.replaceChildren(back, pageHead("", name || "Prompt 详情", [refresh]));
+    try {
+      const query = new URLSearchParams({ name });
+      if (params.has("version")) query.set("version", params.get("version"));
+      const endpoint = `/api/tenant/prompts/detail?${query}`;
+      const detail = await api(endpoint);
+      if (id !== state.renderID) return;
+      let { prompt, versions } = detail;
+      const { bindings } = detail;
+      const metadata = section("版本");
+      const select = el("select", "prompt-version");
+      select.setAttribute("aria-label", "Prompt 版本");
+      const labels = el("div");
+      function renderVersions() {
+        const latest = el("option", "", `最新版本（v${versions[0]}）`);
+        latest.value = "";
+        select.replaceChildren(latest);
+        for (const version of versions) {
+          const option = el("option", "", `v${version}`);
+          option.value = String(version);
+          select.append(option);
+        }
+        select.value = params.has("version") ? String(prompt.version) : "";
+        labels.replaceChildren(promptLabels(prompt.labels));
+      }
+      renderVersions();
+      select.addEventListener("change", () => {
+        const target = new URLSearchParams({ name });
+        if (select.value) target.set("version", select.value);
+        location.hash = promptRoute(target);
+      });
+      append(metadata, append(el("div", "toolbar"), select, labels),
+        el("h3", "", "Team 配置"), promptBindings(bindings, true));
+      const content = section("Prompt 正文");
+      function preview(focusEdit = false) {
+        refresh.disabled = select.disabled = false;
+        content.replaceChildren(el("h2", "", "Prompt 正文"));
+        const editable = prompt.type === "text" || prompt.prompt.some(message =>
+          message.type !== "placeholder" && typeof message.content === "string");
+        if (!params.has("version") && editable) {
+          const edit = button("编辑正文", "", () => {
+            refresh.disabled = select.disabled = true;
+            editPromptBody(content, {
+              prompt, bindings, endpoint, latestRoute: promptRoute(new URLSearchParams({ name })),
+              isCurrent: () => id === state.renderID,
+              cancel: () => preview(true),
+              saved: result => {
+                prompt = result.prompt;
+                if (!versions.includes(prompt.version)) versions = [prompt.version, ...versions];
+                renderVersions();
+                preview(true);
+                flash(result.created ? `已保存为 v${prompt.version}。` : "正文没有变更。");
+              },
+            });
+          });
+          content.append(append(el("div", "toolbar"), edit));
+          if (focusEdit) edit.focus();
+        }
+        renderPromptBody(content, prompt);
+      }
+      preview();
+      view.append(metadata, content);
+    } catch (error) {
+      if (id === state.renderID) showPromptError(error);
+    }
+  }
+
   async function renderRoute({ focusContent = false } = {}) {
     closeAccountNavigation();
     if (!state.session) { showLogin(); return; }
@@ -926,6 +1263,12 @@
     else if (parts[0] === "approvals" && parts.length === 1) await renderApprovalsList(id);
     else if (parts[0] === "approvals" && parts[1]) await renderApprovalDetail(id, parts[1]);
     else if (parts[0] === "settings" && parts.length === 1) renderSettings();
+    else if (parts[0] === "prompts" && parts.length === 1) {
+      const queryStart = location.hash.indexOf("?");
+      const params = new URLSearchParams(queryStart === -1 ? "" : location.hash.slice(queryStart + 1));
+      if (params.has("name")) await renderPromptDetail(id, params);
+      else await renderPromptList(id, params);
+    }
     else location.hash = "#/tasks";
     // Async data may finish after the user has already started editing.
     // Only establish initial route focus when it is still outside the content.
@@ -956,6 +1299,7 @@
         console.log("UA_TOKEN Cookie 验证通过，已自动登录。");
       }
       setAccount();
+      void refreshPromptStatus();
       if (!location.hash) location.hash = `#${defaultRoute()}`;
       await renderRoute();
     } catch { showLogin(); }

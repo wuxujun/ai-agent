@@ -23,6 +23,7 @@ import (
 
 type CreateTaskRequest struct {
 	ID             string `json:"id"`
+	TenantID       string `json:"tenant_id"`
 	SessionID      string `json:"session_id"`
 	Goal           string `json:"goal"`
 	Workspace      string `json:"workspace"`
@@ -62,7 +63,10 @@ func (h *Handler) createTask(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "team is only supported for multiagent mode"})
 		return
 	}
-	principal := principalFromGin(c)
+	principal, ok := applyRequestTenant(c, req.TenantID)
+	if !ok {
+		return
+	}
 	runtimeConfig := config.Get()
 	tenant, tenantConfigured := runtimeConfig.API.Tenants[principal.TenantID]
 	if tenant.ApprovalDisallowSelf && !(bearerIdentity{ActorID: principal.ActorID}).personal() {
@@ -160,7 +164,10 @@ func (h *Handler) createTask(c *gin.Context) {
 			c.JSON(http.StatusForbidden, gin.H{"error": err.Error()})
 			return
 		}
-	} else if runtimeConfig.API.Auth.RequireTenantWorkspaceRoot && !principal.Admin {
+	} else if !principal.Admin && (runtimeConfig.API.Auth.RequireTenantWorkspaceRoot || len(runtimeConfig.API.Tenants) > 1) {
+		// With several tenants a missing workspace_root would let this tenant
+		// point its agent at another tenant's files, so the boundary is
+		// mandatory even when require_tenant_workspace_root is off.
 		message := "authenticated tenant has no workspace_root configured"
 		if !tenantConfigured {
 			message = "authenticated tenant is not configured with a workspace_root"
@@ -172,7 +179,17 @@ func (h *Handler) createTask(c *gin.Context) {
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 2*time.Second)
 	defer cancel()
 
-	taskID := req.ID
+	taskID := strings.TrimSpace(req.ID)
+	if taskID != "" {
+		if !validRequestID(taskID) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid task id"})
+			return
+		}
+		if runtimeConfig.API.Auth.DisallowClientTaskID && !principal.Admin {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "client-supplied task id is not allowed; omit id to have one generated"})
+			return
+		}
+	}
 	if taskID == "" {
 		taskID = uuid.NewString()
 	}

@@ -80,7 +80,7 @@ api:
   # The legacy api_key above remains the "default" administrator principal.
   tenants:
     project_a:
-      # api_key: "XKT#2026"
+      # api_key: "" # inject through the deployment's secret management
       admin: false
       # Empty/tenant keeps tenant-wide approval decisions; deny forbids them.
       # actors permits only verified personal IDs in this local allowlist.
@@ -156,6 +156,25 @@ store:
   # 0 keeps pgvector in exact-scan mode without creating an ANN index.
   # Env override: AI_AGENT_STORE_PGVECTOR_DIMENSIONS
   pgvector_dimensions: 0
+  # Secondary memory index used when vector_search is "meilisearch". PostgreSQL
+  # stays authoritative; fallback_vector_search is used when the index is down.
+  # The API key is read only from the environment variable named by api_key_env.
+  # dimensions must match the embedding model (bge-m3: 1024) and pgvector_dimensions.
+  # Rebuild/check: go run ./cmd/memory-reindex [--reembed] | check
+  meilisearch:
+    url: "http://127.0.0.1:7700"
+    api_key_env: "AI_AGENT_MEILISEARCH_API_KEY"
+    default_index: "ai_agent_memories"
+    session_index: "ai_agent_session_memories"
+    embedder: "memory"
+    dimensions: 1024
+    semantic_ratio: 0.5
+    candidate_multiplier: 4
+    request_timeout_seconds: 3
+    max_text_bytes: 16384
+    fallback_vector_search: "paradedb"
+    required: false
+    allow_private_network: true
   # ParadeDB hybrid retrieval tuning. Candidate count per branch is
   # requested limit * multiplier; RRF K controls rank smoothing.
   # Env overrides: AI_AGENT_STORE_PARADEDB_CANDIDATE_MULTIPLIER,
@@ -367,8 +386,13 @@ llm:
       model: "agent-writer-legacy"
       max_retries: 1
     embedding:
-      model: "agent-embedding"
-      base_url: "http://127.0.0.1:4000/v1/embeddings"
+      # OpenAI-compatible endpoint; key via AI_AGENT_LLM_SCENES_EMBEDDING_API_KEY.
+      provider: "openai"
+      model: "bge-m3"
+      # local: provider "ollama", base_url "http://127.0.0.1:11434/api/embed"
+      base_url: "https://embed.vuc.cc/v1/embeddings"
+      # Leave empty in this file; the key line must exist so the env override applies.
+      api_key: ""
 
     # Optional profiles. Uncomment entries directly under this scenes map.
   #   task_planner_economy:
@@ -427,11 +451,17 @@ llm:
 
 # Embedding configuration
 embedding:
+  # Provider and URL are configured under llm.scenes.embedding (ollama bge-m3).
   # Embedding model name. If empty, uses the provider's embedding default
   # (for example gemini-embedding-001 or text-embedding-3-small), not its
   # text-generation default.
   # Env override: AI_AGENT_EMBEDDING_MODEL
   model: ""
+  # Ollama context window sent as options.num_ctx (bge-m3 supports 8192).
+  # Ollama's default window is small, so long memories fail with HTTP 500.
+  num_ctx: 8192
+  # Characters kept before embedding (0 = no limit).
+  max_input_chars: 6000
 
 # Retrieval-Augmented Generation (RAG) configuration
 rag:
@@ -497,11 +527,20 @@ rag:
 # startup and registered as <tool_prefix>_<remote_tool_name>. Changes to this
 # list currently require a service restart.
 mcp:
-  servers: []
+  # servers: []
   # Example:
-  # servers:
-  #   - name: "github"
-  #     url: "https://mcp.example.com/mcp"
+  servers:
+    - name: "xkt"
+      url: "https://api.thinktown.com/mcp"
+      authorization_env: "AI_AGENT_RAG_AUTHORIZATION"
+      risk_level: "high"
+      # rag_search is already reached through rag.search_url
+      # (AI_AGENT_RAG_SEARCH_URL); registering it here would duplicate it.
+      include_tools: [wiki_search, wiki_get_page]
+      tool_overrides:
+        wiki_search: {risk_level: "low", read_only: true}
+        wiki_get_page: {risk_level: "low", read_only: true}
+      timeout_seconds: 30
   #     # Reads the credential from this environment variable. A bare token is
   #     # sent as Bearer; a value containing a scheme is preserved as-is.
   #     authorization_env: "GITHUB_MCP_AUTHORIZATION"
@@ -512,6 +551,10 @@ mcp:
   #     tool_prefix: "mcp_github"
   #     # Remote tools default to high risk and therefore require approval.
   #     risk_level: "high"
+  #     # Parallel execution requires BOTH risk_level: "low" AND read_only: true.
+  #     # read_only asserts the server's tools have no side effects; otherwise
+  #     # MCP tools always run serially.
+  #     read_only: false
   #     timeout_seconds: 15
   #     # Maximum discovered tools accepted from this server (default 64).
   #     max_tools: 64
@@ -664,7 +707,7 @@ skill:
   # Root directory scanned for skills (containing <name>/SKILL.md).
   # Env override: AI_AGENT_SKILL_ROOT
   root: "skills"
-  # Enforce the active skill allowed-tools in single-agent planning; hot-reloadable.
+  # Enforce skill allowed-tools in single-agent and multi-agent planning; hot-reloadable.
   # enforce_allowed_tools: true # default; set false to disable
 
 # Web search configuration
@@ -711,3 +754,11 @@ langfuse:
   # Total startup synchronization timeout in seconds. 0 uses 15 seconds.
   # Env override: LANGFUSE_BOOTSTRAP_TIMEOUT_SECONDS
   bootstrap_timeout_seconds: 15
+ask:
+  enabled: true
+  sources:
+    rag: true        # xkt rag_search via rag.search_url (AI_AGENT_RAG_SEARCH_URL)
+    wiki: true       # local LLM Wiki
+    history: true
+    mcp:
+      - {tool: "mcp_xkt_wiki_search", label: "mcp:xkt:wiki", parser: "xkt_wiki", defaults: {top_k: 5}, page_tool: "mcp_xkt_wiki_get_page"}
