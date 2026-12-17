@@ -479,6 +479,12 @@ rag:
   # Env override: AI_AGENT_RAG_TOOL_NAME
   tool_name: "rag_search"
 
+  # Result count and relevance threshold sent to the search tool as
+  # top_k / min_score (min_score 0 keeps everything; xkt scores are 0-1).
+  # Env override: AI_AGENT_RAG_SEARCH_TOP_K, AI_AGENT_RAG_SEARCH_MIN_SCORE
+  search_top_k: 5
+  search_min_score: 0.0
+
   # Authorization token/header for the RAG search endpoint.
   # MUST be set via environment variable — do NOT store secrets in this file.
   # Env override: AI_AGENT_RAG_AUTHORIZATION

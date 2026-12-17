@@ -462,6 +462,12 @@ rag:
   # 环境变量覆盖：AI_AGENT_RAG_TOOL_NAME
   tool_name: "rag_search"
 
+  # 作为 top_k / min_score 传给搜索工具的返回条数和相关度阈值
+  # （min_score 为 0 表示不过滤；xkt 的分数范围是 0-1）。
+  # 环境变量覆盖：AI_AGENT_RAG_SEARCH_TOP_K、AI_AGENT_RAG_SEARCH_MIN_SCORE
+  search_top_k: 5
+  search_min_score: 0.0
+
   # RAG 搜索端点的 Authorization Token/Header。
   # 必须通过环境变量设置——不要在本文件中保存密钥。
   # 环境变量覆盖：AI_AGENT_RAG_AUTHORIZATION
