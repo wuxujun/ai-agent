@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -186,21 +187,25 @@ type Config struct {
 	} `mapstructure:"embedding"`
 
 	RAG struct {
-		SearchURL              string `mapstructure:"search_url"`
-		SearchMethod           string `mapstructure:"search_method"`
-		Authorization          string `mapstructure:"authorization"`
-		ToolName               string `mapstructure:"tool_name"`
-		ContextMode            string `mapstructure:"context_mode"`
-		JITSearchMaxCalls      int    `mapstructure:"jit_search_max_calls"`
-		JITRetrievalMaxCycles  int    `mapstructure:"jit_retrieval_max_cycles"`
-		JITFetchMaxItems       int    `mapstructure:"jit_fetch_max_items"`
-		JITRAGFetchMaxBytes    int    `mapstructure:"jit_rag_fetch_max_bytes"`
-		JITMemoryFetchMaxBytes int    `mapstructure:"jit_memory_fetch_max_bytes"`
-		SessionRecentTaskLimit int    `mapstructure:"session_recent_task_limit"`
-		MaxPromptMemories      int    `mapstructure:"max_prompt_memories"`
-		MaxMemoryBytes         int    `mapstructure:"max_memory_bytes"`
-		MaxMemoryPromptBytes   int    `mapstructure:"max_memory_prompt_bytes"`
-		MaxRawFallbackBytes    int    `mapstructure:"max_raw_fallback_bytes"`
+		SearchURL     string `mapstructure:"search_url"`
+		SearchMethod  string `mapstructure:"search_method"`
+		Authorization string `mapstructure:"authorization"`
+		ToolName      string `mapstructure:"tool_name"`
+		// SearchTopK / SearchMinScore are sent as top_k / min_score in the
+		// MCP tools/call arguments of the third-party RAG search tool.
+		SearchTopK             int     `mapstructure:"search_top_k"`
+		SearchMinScore         float64 `mapstructure:"search_min_score"`
+		ContextMode            string  `mapstructure:"context_mode"`
+		JITSearchMaxCalls      int     `mapstructure:"jit_search_max_calls"`
+		JITRetrievalMaxCycles  int     `mapstructure:"jit_retrieval_max_cycles"`
+		JITFetchMaxItems       int     `mapstructure:"jit_fetch_max_items"`
+		JITRAGFetchMaxBytes    int     `mapstructure:"jit_rag_fetch_max_bytes"`
+		JITMemoryFetchMaxBytes int     `mapstructure:"jit_memory_fetch_max_bytes"`
+		SessionRecentTaskLimit int     `mapstructure:"session_recent_task_limit"`
+		MaxPromptMemories      int     `mapstructure:"max_prompt_memories"`
+		MaxMemoryBytes         int     `mapstructure:"max_memory_bytes"`
+		MaxMemoryPromptBytes   int     `mapstructure:"max_memory_prompt_bytes"`
+		MaxRawFallbackBytes    int     `mapstructure:"max_raw_fallback_bytes"`
 	} `mapstructure:"rag"`
 
 	MCP struct {
@@ -863,6 +868,8 @@ func setupViper() {
 	viper.SetDefault("ask.sources.history", true)
 	viper.SetDefault("rag.authorization", "")
 	viper.SetDefault("rag.tool_name", "search")
+	viper.SetDefault("rag.search_top_k", 5)
+	viper.SetDefault("rag.search_min_score", 0.0)
 	viper.SetDefault("rag.context_mode", "jit")
 	viper.SetDefault("rag.jit_search_max_calls", 2)
 	viper.SetDefault("rag.jit_retrieval_max_cycles", 2)
@@ -1512,6 +1519,8 @@ func diffConfigs(old, new *Config) []string {
 	addIf("rag.search_method", old.RAG.SearchMethod, new.RAG.SearchMethod)
 	addIf("rag.authorization", old.RAG.Authorization, new.RAG.Authorization)
 	addIf("rag.tool_name", old.RAG.ToolName, new.RAG.ToolName)
+	addIfInt("rag.search_top_k", old.RAG.SearchTopK, new.RAG.SearchTopK)
+	addIf("rag.search_min_score", strconv.FormatFloat(old.RAG.SearchMinScore, 'g', -1, 64), strconv.FormatFloat(new.RAG.SearchMinScore, 'g', -1, 64))
 	addIf("rag.context_mode", old.RAG.ContextMode, new.RAG.ContextMode)
 	addIfInt("rag.jit_search_max_calls", old.RAG.JITSearchMaxCalls, new.RAG.JITSearchMaxCalls)
 	addIfInt("rag.jit_retrieval_max_cycles", old.RAG.JITRetrievalMaxCycles, new.RAG.JITRetrievalMaxCycles)
@@ -2108,6 +2117,12 @@ func (c *Config) Validate() error {
 	}
 	if c.RAG.MaxPromptMemories < 0 || c.RAG.MaxMemoryBytes < 0 || c.RAG.MaxMemoryPromptBytes < 0 || c.RAG.MaxRawFallbackBytes < 0 || c.RAG.SessionRecentTaskLimit < 0 {
 		return fmt.Errorf("rag prompt budget values must be >= 0")
+	}
+	if c.RAG.SearchTopK < 0 || c.RAG.SearchTopK > 50 {
+		return fmt.Errorf("rag.search_top_k must be between 0 and 50 (0 uses the default 5)")
+	}
+	if c.RAG.SearchMinScore < 0 || c.RAG.SearchMinScore > 1 {
+		return fmt.Errorf("rag.search_min_score must be between 0 and 1")
 	}
 	switch strings.ToLower(strings.TrimSpace(c.RAG.ContextMode)) {
 	case "", "jit", "prefetch":
