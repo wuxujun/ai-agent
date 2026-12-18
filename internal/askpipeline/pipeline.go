@@ -8,10 +8,14 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	llmcore "github.com/wuxujun/ai-agent/internal/llm"
+	"github.com/wuxujun/ai-agent/internal/logger"
 	"github.com/wuxujun/ai-agent/internal/types"
 )
+
+var log = logger.Component("askpipeline")
 
 // ErrAllSourcesFailed means every enabled source returned an error in the
 // first round, so no evidence could be gathered at all.
@@ -198,7 +202,18 @@ func Run(ctx context.Context, req Request) (*Result, error) {
 		for name, msg := range failed {
 			res.SourceErrors[name] = msg
 		}
+		if len(failed) > 0 {
+			names := make([]string, 0, len(req.Sources))
+			for _, s := range req.Sources {
+				names = append(names, s.Name())
+			}
+			log.Warn("ask retrieval had failing sources",
+				"task_id", logger.TaskID(ctx), "round", round,
+				"sources", names, "failed", failed, "succeeded", counts)
+		}
 		if round == 1 && len(req.Sources) > 0 && len(failed) == len(req.Sources) {
+			log.Error("ask failed: all retrieval sources failed",
+				"task_id", logger.TaskID(ctx), "round", round, "queries", len(fresh), "failed", failed)
 			return res, ErrAllSourcesFailed
 		}
 		if req.Guard != nil && len(found) > 0 {
@@ -394,12 +409,20 @@ func retrieve(ctx context.Context, sources []Source, queries []string, round int
 			var items []Evidence
 			var lastErr error
 			succeeded := false
+			sourceStarted := time.Now()
 			for _, q := range sourceQueries {
 				callCtx, cancel := context.WithTimeout(ctx, opts.SourceTimeout)
+				queryStarted := time.Now()
 				found, err := safeSearch(callCtx, source, Query{Text: q, TopK: opts.PerSourceTopK, Round: round})
+				timedOut := callCtx.Err() != nil && errors.Is(callCtx.Err(), context.DeadlineExceeded)
 				cancel()
 				if err != nil {
 					lastErr = err
+					log.Warn("ask source query failed",
+						"task_id", logger.TaskID(ctx), "source", source.Name(), "round", round,
+						"query_len", len([]rune(q)), "duration_ms", time.Since(queryStarted).Milliseconds(),
+						"timeout_ms", opts.SourceTimeout.Milliseconds(), "timed_out", timedOut,
+						"canceled", errors.Is(ctx.Err(), context.Canceled), "error", err)
 					continue
 				}
 				succeeded = true
@@ -409,6 +432,10 @@ func retrieve(ctx context.Context, sources []Source, queries []string, round int
 				results <- outcome{name: source.Name(), err: lastErr}
 				return
 			}
+			log.Info("ask source completed",
+				"task_id", logger.TaskID(ctx), "source", source.Name(), "round", round,
+				"queries", len(sourceQueries), "evidence", len(items),
+				"duration_ms", time.Since(sourceStarted).Milliseconds())
 			results <- outcome{name: source.Name(), items: items}
 		}(source)
 	}

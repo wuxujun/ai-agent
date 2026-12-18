@@ -264,7 +264,9 @@ func (h *Handler) ask(c *gin.Context) {
 		stream = startAskStream(c, task.ID, task.SessionID)
 		pipelineReq.OnEvent = stream.event
 	}
+	askStarted := time.Now()
 	result, runErr := askpipeline.Run(runCtx, pipelineReq)
+	logAskOutcome(task, result, runErr, askStarted, req.Stream)
 	recordAskTask(task, result, runErr)
 	saveCtx, saveCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	saveErr := h.store.SaveFullTask(saveCtx, task)
@@ -428,4 +430,37 @@ func rejectAskTaskExecution(c *gin.Context, task *types.Task) bool {
 		return true
 	}
 	return false
+}
+
+// logAskOutcome writes one summary line per ask: duration, rounds, evidence and
+// token use on success; the failing sources and the error on failure.
+func logAskOutcome(task *types.Task, result *askpipeline.Result, runErr error, started time.Time, stream bool) {
+	attrs := []any{
+		"task_id", task.ID, "tenant_id", task.TenantID, "session_id", task.SessionID,
+		"stream", stream, "duration_ms", time.Since(started).Milliseconds(),
+	}
+	if result != nil {
+		attrs = append(attrs, "rounds", len(result.Rounds), "expansions", result.Expansions,
+			"llm_calls", result.LLMCalls, "total_tokens", result.Usage.TotalTokens,
+			"confidence", result.Confidence, "supported", result.Supported)
+		if len(result.SourceErrors) > 0 {
+			attrs = append(attrs, "source_errors", result.SourceErrors)
+		}
+	}
+	if runErr != nil {
+		code := "ask_failed"
+		switch {
+		case errors.Is(runErr, askpipeline.ErrAllSourcesFailed):
+			code = "all_sources_failed"
+		case errors.Is(runErr, context.DeadlineExceeded):
+			code = "timeout"
+		case errors.Is(runErr, context.Canceled):
+			code = "canceled"
+		case llmcore.IsTaskBudgetError(runErr):
+			code = "budget_exhausted"
+		}
+		log.Warn("ask failed", append(attrs, "code", code, "error", runErr)...)
+		return
+	}
+	log.Info("ask completed", attrs...)
 }
