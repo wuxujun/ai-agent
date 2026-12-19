@@ -431,7 +431,12 @@ func compilerTestConfig(geminiKey string, maxCostUSD float64) *config.Config {
 	cfg := &config.Config{}
 	cfg.Brain = config.BrainConfig{Enabled: true, Root: "./data/brain", CompactIndexMaxBytes: 4000, Compiler: config.BrainCompilerConfig{Provider: "gemini", Model: "gemini-test-model", MaxInputBytes: 200000, MaxOutputTokens: 12000, MaxCostUSD: maxCostUSD}}
 	cfg.LLM.GeminiAPIKey = geminiKey
-	cfg.LLM.TimeoutSeconds = 1
+	// 1s was too tight for a loaded/shared CI runner under `go test -race`:
+	// compilerFakeCaller is an in-memory stub, but scheduler delay alone has
+	// been observed to push it past a 1s deadline, failing with "context
+	// deadline exceeded" even though nothing is actually hung. 10s keeps the
+	// test meaningful (a real hang still times out) without being flaky.
+	cfg.LLM.TimeoutSeconds = 10
 	cfg.LLM.Scenes = map[string]config.LLMEndpointConfig{brainCompilerScene: {InputCostPerMillionUSD: &inputPrice, OutputCostPerMillionUSD: &outputPrice}}
 	return cfg
 }

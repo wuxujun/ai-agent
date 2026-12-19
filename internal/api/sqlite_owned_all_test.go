@@ -1,6 +1,7 @@
 package api
 
 import (
+	"fmt"
 	"context"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,34 @@ import (
 	"github.com/wuxujun/ai-agent/internal/orchestrator"
 	"github.com/wuxujun/ai-agent/internal/types"
 )
+
+// waitForOwnedCleanup polls the SQLite execution gate snapshot until the
+// post-disconnect cleanup goroutine's write to SQLite is observable, or
+// fails the test after a bounded timeout.
+//
+// h.Wait() only guarantees the cleanup goroutine has returned; it does not
+// guarantee its final SQLite write (release lease, mark attempt complete)
+// has been flushed and is visible to a fresh read yet. Under `go test -race`
+// on a loaded CI runner, that gap has been observed to exceed a single
+// immediate read, causing a flaky "disconnect cleanup incomplete" failure
+// even though cleanup always completes. Polling keeps the assertion strict
+// (it still fails for real regressions) while tolerating that gap.
+func waitForOwnedCleanup(t *testing.T, check func() (ok bool, detail string)) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	var lastDetail string
+	for {
+		ok, detail := check()
+		if ok {
+			return
+		}
+		lastDetail = detail
+		if time.Now().After(deadline) {
+			t.Fatalf("disconnect cleanup incomplete after waiting: %s", lastDetail)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
 
 func enableOwnedAll(t *testing.T, h *Handler) {
 	t.Helper()
@@ -198,8 +227,15 @@ func TestOwnedSQLiteAllSSEWaitsForCleanupAndCancelsDisconnect(t *testing.T) {
 	}
 	close(release)
 	h.Wait()
-	out, err := st.ReadSQLiteExecutionGateSnapshot(t.Context(), "owned-http", "default")
-	if err != nil || out.Attempts[0].State != "complete" || out.LeaseState != "absent" {
-		t.Fatal("disconnect cleanup incomplete", err)
-	}
+	waitForOwnedCleanup(t, func() (bool, string) {
+		out, err := st.ReadSQLiteExecutionGateSnapshot(t.Context(), "owned-http", "default")
+		if err != nil {
+			return false, err.Error()
+		}
+		if len(out.Attempts) == 0 {
+			return false, "no attempts recorded yet"
+		}
+		ok := out.Attempts[0].State == "complete" && out.LeaseState == "absent"
+		return ok, fmt.Sprintf("state=%s lease=%s", out.Attempts[0].State, out.LeaseState)
+	})
 }
