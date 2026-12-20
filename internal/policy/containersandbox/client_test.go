@@ -128,11 +128,18 @@ func (f *fakeDaemon) serve(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return
 		}
-		_, _ = buffer.WriteString("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n")
-		_ = buffer.Flush()
+		// Store the connection before flushing the 101 response: the real
+		// http.Client's attach() call returns as soon as the response head
+		// is flushed, and a client that immediately follows up with /start
+		// must already see f.connection set — otherwise /start's handler
+		// (running in its own goroutine) can read it as nil and panic. This
+		// mirrors no real Docker API ordering requirement; it only serializes
+		// this fake daemon's internal state with what the client can observe.
 		f.mu.Lock()
 		f.connection = connection
 		f.mu.Unlock()
+		_, _ = buffer.WriteString("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n")
+		_ = buffer.Flush()
 		return
 	}
 	if strings.HasSuffix(path, "/start") {
