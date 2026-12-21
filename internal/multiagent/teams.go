@@ -511,20 +511,23 @@ func applyReviewedBudgetGate(decision workflowRouteDecision, routing WorkflowRou
 	if task == nil {
 		return decision
 	}
+	var reasons []string
 	if routing.ReviewedMinRemainingLLMCalls > 0 && task.LLMCallBudget > 0 {
 		remaining := task.LLMCallBudget - task.LLMCalls
 		if remaining < routing.ReviewedMinRemainingLLMCalls {
 			decision.Effective = WorkflowResearch
-			decision.Reason = "budget_fallback:llm_calls:" + decision.Reason
-			return decision
+			reasons = append(reasons, "budget_fallback:llm_calls:"+decision.Reason)
 		}
 	}
 	if routing.ReviewedMinRemainingTokens > 0 && task.TokenBudget > 0 {
 		remaining := task.TokenBudget - totalTokensUsed(task)
 		if remaining < routing.ReviewedMinRemainingTokens {
 			decision.Effective = WorkflowResearch
-			decision.Reason = "budget_fallback:tokens:" + decision.Reason
+			reasons = append(reasons, "budget_fallback:tokens:"+decision.Reason)
 		}
+	}
+	if len(reasons) > 0 {
+		decision.Reason = strings.Join(reasons, ";")
 	}
 	return decision
 }

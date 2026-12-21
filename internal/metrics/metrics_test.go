@@ -82,6 +82,24 @@ func TestCollectorTracksMultiAgentLifecycle(t *testing.T) {
 	}
 }
 
+func TestCollectorTracksMultiAgentResumeBlocks(t *testing.T) {
+	collector := NewCollector()
+	for _, reason := range []string{"team_retired", "team_config_changed", "team_config_changed", "unknown"} {
+		collector.ObserveMultiAgentResumeBlocked(reason)
+	}
+	snapshot := collector.Snapshot()
+	if snapshot.MultiAgentResumeBlocks != 3 || snapshot.MultiAgentResumeRetiredBlocks != 1 || snapshot.MultiAgentResumeConfigBlocks != 2 {
+		t.Fatalf("resume block metrics = %+v", snapshot)
+	}
+	if snapshot.MultiAgentConfigBlocks != 0 || snapshot.MultiAgentTeamRetiredRejections != 0 {
+		t.Fatalf("resume blocks affected independent metrics: %+v", snapshot)
+	}
+	collector.ObserveMultiAgentRoute("adaptive", "planner_researcher_writer", "budget_fallback:llm_calls:complexity:high;budget_fallback:tokens:complexity:high")
+	if got := collector.Snapshot().MultiAgentBudgetFallbacks; got != 1 {
+		t.Fatalf("combined reason budget fallback count = %d, want 1", got)
+	}
+}
+
 func TestCollectorTracksRetrievalPhasesAndFallbacks(t *testing.T) {
 	collector := NewCollector()
 	collector.ObserveRetrieval(context.Background(), "bm25", 2*time.Millisecond, 8, false, nil)

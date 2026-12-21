@@ -79,6 +79,7 @@ type Coordinator struct {
 	SourceCredibilityScorer  sourcecredibility.Scorer
 	EventCallback            func(taskID string, status types.TaskStatus)
 	TokenCallback            func(taskID string, token string)
+	ResumeBlockedCallback    func(taskID string, reason string)
 	PersistTask              func(ctx context.Context, task *types.Task) error
 }
 
@@ -152,18 +153,34 @@ func (c *Coordinator) Run(ctx context.Context, task *types.Task) (runErr error) 
 		attribute.String("multiagent.runtime.configured", string(configuredRuntime)),
 	)
 	if err := enforceTeamLifecycleResumePolicy(task, teamSnapshot); err != nil {
+		if !errors.Is(err, ErrTeamRetired) {
+			return err
+		}
 		span.RecordError(err)
 		span.SetStatus(codes.Error, "Team is retired")
 		log.Warn("Multi-agent resume blocked because Team is retired", "task_id", task.ID, "error", err)
+		if c.Metrics != nil {
+			c.Metrics.ObserveMultiAgentResumeBlocked(teamRetiredReason)
+		}
+		if c.ResumeBlockedCallback != nil {
+			c.ResumeBlockedCallback(task.ID, teamRetiredReason)
+		}
 		return nil
 	}
 	traceCountBeforeConfigCheck := len(task.Trace)
 	if err := enforceTeamConfigResumePolicy(task, teamSnapshot); err != nil {
+		if !errors.Is(err, ErrTeamConfigChanged) {
+			return err
+		}
 		if c.Metrics != nil {
 			c.Metrics.ObserveMultiAgentConfigChange(string(teamSnapshot.ResumePolicy), "blocked")
+			c.Metrics.ObserveMultiAgentResumeBlocked(teamConfigChangedReason)
 		}
 		span.SetAttributes(attribute.Bool("multiagent.team_config_changed", true))
 		log.Warn("Multi-agent resume blocked by team configuration change", "task_id", task.ID, "error", err)
+		if c.ResumeBlockedCallback != nil {
+			c.ResumeBlockedCallback(task.ID, teamConfigChangedReason)
+		}
 		return nil
 	}
 	if c.Metrics != nil && len(task.Trace) > traceCountBeforeConfigCheck && task.Trace[len(task.Trace)-1].Action == TeamConfigChangeTraceAction {
@@ -272,6 +289,13 @@ func (c *Coordinator) Run(ctx context.Context, task *types.Task) (runErr error) 
 		if effectiveWorkflow == WorkflowReviewed {
 			err = c.runReviewedWorkflowDAG(withWorkflow(ctx, effectiveWorkflow), task, teamCfg)
 		} else {
+			// Note: runResearchPhase's mid-execution escalation check (the
+			// one that can return *adaptiveDAGEscalationError) is gated on
+			// configuredWorkflow == WorkflowAdaptive, so it can never fire
+			// for this fixed-workflow branch. A fixed `workflow: research`
+			// team is never escalated to Reviewed during execution — see
+			// docs/multiagent模式完整数据流分析_2026-12-20.md §12 for the
+			// analysis and the product decision to keep it that way.
 			err = c.runResearchWorkflowDAG(withWorkflow(ctx, effectiveWorkflow), task, teamCfg)
 		}
 		if err != nil {

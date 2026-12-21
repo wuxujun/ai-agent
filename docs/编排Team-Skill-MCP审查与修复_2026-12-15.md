@@ -254,3 +254,8 @@ export AI_AGENT_TEAMS_FILE=/opt/ai-agent/teams.yaml
 ### 尚未审查
 
 沙箱（`policy/containersandbox`）、工具实现（`execute_code`、`write_file`、`http_fetch` 等）、Wiki / Brain 模块。
+
+
+## 2026-12-20 验证补记
+
+在 main `ba01cb9` 上，相关回归随 `go test ./...` 全量测试和编排、multiagent、API、planner 目标包单次 race **验证通过**。Registry、JSON schema、GenAI schema、ValidateDecision、MCP 动态注册和租户隔离的现有回归测试通过。最新 nightly 仍有 planner 重试测试隔离问题；本轮审查范围和新增风险见 [2026-12-20 深度验收报告](ask接口编译测试验收_2026-12-20.md)。

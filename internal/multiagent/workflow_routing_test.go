@@ -109,6 +109,25 @@ func TestResolveWorkflowAdaptiveRoutingMatrix(t *testing.T) {
 			wantReason: "budget_fallback:tokens:complexity:high",
 		},
 		{
+			name:       "both budgets fall back to research",
+			configured: WorkflowAdaptive,
+			routing: WorkflowRoutingConfig{
+				ReviewedMinRemainingLLMCalls: 3,
+				ReviewedMinRemainingTokens:   500,
+			},
+			task: &types.Task{
+				LLMCallBudget: 4,
+				LLMCalls:      2,
+				TokenBudget:   1000,
+				Trace: append(append([]types.StepTrace{}, highComplexityTask.Trace...), types.StepTrace{
+					TokenUsage: types.TokenUsage{TotalTokens: 600},
+				}),
+			},
+			plan:       &ResearchPlan{Steps: []ResearchStep{{Action: "read_file"}}},
+			want:       WorkflowResearch,
+			wantReason: "budget_fallback:llm_calls:complexity:high;budget_fallback:tokens:complexity:high",
+		},
+		{
 			name:       "high risk action ignores reviewed budget gate",
 			configured: WorkflowAdaptive,
 			routing: WorkflowRoutingConfig{
