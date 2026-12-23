@@ -71,3 +71,36 @@ func TestRuntimeSelectionTraceStaysOutOfReplannerPrompt(t *testing.T) {
 		t.Fatalf("runtime selection leaked into replanner prompt: %s", formatted)
 	}
 }
+
+// TestResolveEffectiveRuntimeSurvivesOperatorConfigChange reproduces the P1-2
+// scenario from docs/multiagent模式完整数据流分析_2026-12-20.md §12.8: a task is
+// first bucketed into the DAG canary, then an operator lowers DAGCanaryPercent
+// (or flips Runtime back to legacy) before the task resumes. The refine canary
+// must still see the task as DAG-effective so it never stacks a refine overlay
+// on a task that is really running the DAG runtime.
+func TestResolveEffectiveRuntimeSurvivesOperatorConfigChange(t *testing.T) {
+	task := &types.Task{ID: "resume-after-operator-change", Goal: "inspect"}
+
+	// First run: the team is configured with a 100% DAG canary, so the task
+	// is bucketed into DAG and the selection is persisted to task.Trace.
+	firstRunTeam := TeamConfig{Runtime: RuntimeLegacy, DAGCanaryPercent: 100}
+	effective := ResolveEffectiveRuntime(task, "software", firstRunTeam)
+	if effective != RuntimeDAG {
+		t.Fatalf("first run effective runtime = %v, want DAG", effective)
+	}
+
+	// Operator lowers the canary to 0% (or could flip Runtime to legacy)
+	// before the task resumes (e.g. waiting on a verifier checkpoint).
+	resumedTeam := TeamConfig{Runtime: RuntimeLegacy, DAGCanaryPercent: 0}
+	resumedEffective := ResolveEffectiveRuntime(task, "software", resumedTeam)
+	if resumedEffective != RuntimeDAG {
+		t.Fatalf("resumed effective runtime = %v, want DAG (must honor the persisted selection, not the current config)", resumedEffective)
+	}
+
+	// The refine canary gate must see this as DAG-effective and refuse to
+	// stack a refine overlay, regardless of the now-lowered DAGPercent.
+	gate := RefineGate{Enabled: true, Percent: 100, DAGPercent: resumedTeam.DAGCanaryPercent, Runtime: resumedEffective, Team: "software", TaskID: task.ID}
+	if gate.Bucketed() {
+		t.Fatal("refine gate must not bucket a task that is actually running the DAG runtime, even after the operator lowered DAGCanaryPercent")
+	}
+}

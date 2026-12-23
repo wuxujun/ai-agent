@@ -15,6 +15,7 @@ const (
 )
 
 var ErrTeamRetired = errors.New("multi-agent Team is retired")
+var ErrTeamConfigChanged = errors.New("multi-agent team configuration changed")
 
 // enforceTeamLifecycleResumePolicy keeps draining Teams available to already
 // admitted tasks while preventing a retired Team from executing more work.
@@ -93,7 +94,7 @@ func enforceTeamConfigResumePolicy(task *types.Task, snapshot teamConfigSnapshot
 	if snapshot.ResumePolicy == ResumeConfigRequireMatch {
 		task.Status = types.StatusPartial
 		appendUnresolvedReason(task, teamConfigChangedReason)
-		return fmt.Errorf("multi-agent team configuration changed: previous team=%q digest=%s, current team=%q digest=%s", previous.ActiveTeam, previous.Digest, current.ActiveTeam, current.Digest)
+		return fmt.Errorf("%w: previous team=%q digest=%s, current team=%q digest=%s", ErrTeamConfigChanged, previous.ActiveTeam, previous.Digest, current.ActiveTeam, current.Digest)
 	}
 	removeUnresolvedReason(task, teamConfigChangedReason)
 	return nil

@@ -85,11 +85,15 @@ func planRefinement(ctx context.Context, task *types.Task) refinePlan {
 	}
 	teamCfg := teamsCfg.GetActiveTeam()
 	plan.teamsCfg = teamsCfg
+	// Use the runtime the task will actually execute under (accounting for
+	// DAG canary bucketing and any persisted selection from a prior run),
+	// not the static configured value, so refine overlays never stack with
+	// a task that is really running the DAG runtime.
 	plan.gate = multiagent.RefineGate{
 		Enabled:    true,
 		Percent:    rc.CanaryPercent,
 		DAGPercent: teamCfg.DAGCanaryPercent,
-		Runtime:    teamsCfg.ActiveRuntime(),
+		Runtime:    multiagent.ResolveEffectiveRuntime(task, teamsCfg.ActiveTeam, teamCfg),
 		Team:       team,
 		TaskID:     task.ID,
 	}

@@ -20,6 +20,20 @@ type runtimeSelection struct {
 	Percent    int                  `json:"percent"`
 }
 
+// ResolveEffectiveRuntime returns the runtime a task actually runs with (or
+// has already run with, via a persisted trace record), given the team's
+// configured runtime. Unlike TeamsConfig.ActiveRuntime, this accounts for
+// DAG canary bucketing and for a prior run's persisted selection, so callers
+// that need to know what the task will really execute under (e.g. the
+// harness refine canary, which must never stack with a task that is actually
+// running DAG) should use this instead of reading the static config value.
+func ResolveEffectiveRuntime(task *types.Task, activeTeam string, team TeamConfig) OrchestrationRuntime {
+	snapshot := newTeamConfigSnapshot(activeTeam, team)
+	configured := parseOrchestrationRuntime(string(team.Runtime))
+	selection := resolveTaskRuntime(task, snapshot, configured)
+	return selection.Runtime
+}
+
 func resolveTaskRuntime(task *types.Task, snapshot teamConfigSnapshot, configured OrchestrationRuntime) runtimeSelection {
 	if persisted, ok := persistedRuntimeSelection(task, snapshot.ActiveTeam); ok {
 		persisted.Source = "persisted_" + persisted.Source

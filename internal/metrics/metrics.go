@@ -61,6 +61,9 @@ type Snapshot struct {
 	MultiAgentConfigChanges               int64            `json:"multiagent_config_changes"`
 	MultiAgentConfigBlocks                int64            `json:"multiagent_config_blocks"`
 	MultiAgentConfigMigrations            int64            `json:"multiagent_config_migrations"`
+	MultiAgentResumeBlocks                int64            `json:"multiagent_resume_blocks"`
+	MultiAgentResumeRetiredBlocks         int64            `json:"multiagent_resume_team_retired_blocks"`
+	MultiAgentResumeConfigBlocks          int64            `json:"multiagent_resume_team_config_changed_blocks"`
 	MultiAgentTeamTasksCreated            int64            `json:"multiagent_team_tasks_created"`
 	MultiAgentTeamTasksCreatedByTeam      map[string]int64 `json:"multiagent_team_tasks_created_by_team"`
 	MultiAgentTeamTasksCreatedBySource    map[string]int64 `json:"multiagent_team_tasks_created_by_source"`
@@ -177,6 +180,7 @@ type Collector struct {
 	multiAgentCheckpoints      api.Int64Counter
 	multiAgentResumes          api.Int64Counter
 	multiAgentConfigChanges    api.Int64Counter
+	multiAgentResumeBlocks     api.Int64Counter
 	multiAgentTeamSelections   api.Int64Counter
 	multiAgentTeamConfigEvents api.Int64Counter
 	multiAgentRuntimeCalls     api.Int64Counter
@@ -241,6 +245,7 @@ func NewCollector() *Collector {
 	multiAgentCheckpoints, _ := meter.Int64Counter("agent.multiagent.verifier.checkpoints")
 	multiAgentResumes, _ := meter.Int64Counter("agent.multiagent.verifier.resumes")
 	multiAgentConfigChanges, _ := meter.Int64Counter("agent.multiagent.team_config.changes")
+	multiAgentResumeBlocks, _ := meter.Int64Counter("agent.multiagent.resume.blocked")
 	multiAgentTeamSelections, _ := meter.Int64Counter("agent.multiagent.team.selections")
 	multiAgentTeamConfigEvents, _ := meter.Int64Counter("agent.multiagent.team_config.events")
 	multiAgentRuntimeCalls, _ := meter.Int64Counter("agent.multiagent.runtime.calls")
@@ -298,6 +303,7 @@ func NewCollector() *Collector {
 		multiAgentCheckpoints:      multiAgentCheckpoints,
 		multiAgentResumes:          multiAgentResumes,
 		multiAgentConfigChanges:    multiAgentConfigChanges,
+		multiAgentResumeBlocks:     multiAgentResumeBlocks,
 		multiAgentTeamSelections:   multiAgentTeamSelections,
 		multiAgentTeamConfigEvents: multiAgentTeamConfigEvents,
 		multiAgentRuntimeCalls:     multiAgentRuntimeCalls,
@@ -795,6 +801,22 @@ func (c *Collector) ObserveMultiAgentConfigChange(policy, outcome string) {
 		attribute.String("policy", policy),
 		attribute.String("outcome", outcome),
 	))
+}
+
+// ObserveMultiAgentResumeBlocked records one policy block with a bounded reason.
+func (c *Collector) ObserveMultiAgentResumeBlocked(reason string) {
+	if reason != "team_retired" && reason != "team_config_changed" {
+		return
+	}
+	c.mu.Lock()
+	c.s.MultiAgentResumeBlocks++
+	if reason == "team_retired" {
+		c.s.MultiAgentResumeRetiredBlocks++
+	} else {
+		c.s.MultiAgentResumeConfigBlocks++
+	}
+	c.mu.Unlock()
+	c.multiAgentResumeBlocks.Add(context.Background(), 1, api.WithAttributes(attribute.String("reason", reason)))
 }
 
 // ObserveMultiAgentTeamSelection records task-creation routing outcomes. Team
